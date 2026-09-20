@@ -334,6 +334,7 @@ export async function verifyAgainstDatabase({
   refusedShapes = [],
   packageManager = "npm",
   mutateFixture = null,
+  livenessPaths = [],
   allowWriteCases = false,
   frontend = null,
   componentsSpec = null,
@@ -435,59 +436,7 @@ export async function verifyAgainstDatabase({
       } else {
         const target = new URL(probe.input.url);
         const url = `${base}${target.pathname}${target.search}`;
-        const before = await fetch(url).then((response) => response.text());
-        let undo = null;
-        let mutated = false;
-        const liveness = { performed: true, probe_case_id: probe.case_id, before_head: before.slice(0, 300) };
-        try {
-          undo = await mutateFixture();
-          mutated = true;
-          const after = await fetch(url).then((response) => response.text());
-          liveness.after_head = after.slice(0, 300);
-          liveness.changed_after_mutation = before !== after;
-        } catch (error) {
-          liveness.error = String(error?.message ?? error);
-          liveness.changed_after_mutation = null;
-        } finally {
-          // F-3：只要 mutation 真的执行过，撤销就必须尝试 —— 即使上面抛错。
-          if (mutated && undo) {
-            try {
-              await undo();
-              liveness.undo_attempted = true;
-              liveness.undo_succeeded = true;
-            } catch (error) {
-              liveness.undo_attempted = true;
-              liveness.undo_succeeded = false;
-              liveness.undo_error = String(error?.message ?? error);
-            }
-          } else {
-            liveness.undo_attempted = false;
-            liveness.undo_succeeded = null;
-          }
-        }
-        if (liveness.undo_succeeded === true) {
-          try {
-            const restored = await fetch(url).then((response) => response.text());
-            liveness.restored_after_undo = before === restored;
-          } catch (error) {
-            liveness.restored_after_undo = null;
-            liveness.restore_check_error = String(error?.message ?? error);
-          }
-        } else {
-          liveness.restored_after_undo = null;
-        }
-        const problems = [];
-        if (liveness.changed_after_mutation !== true) {
-          problems.push("改动测试库的数据后响应没有变化 —— 无法证明该接口真的在查库（可能是硬编码或假数据）");
-        }
-        if (mutated && liveness.undo_succeeded !== true) problems.push("撤销未成功：测试库可能残留本次改动");
-        if (liveness.restored_after_undo !== true) problems.push("撤销后响应未恢复原值");
-        liveness.verdict = problems.length === 0 ? "passed" : "failed";
-        liveness.problems = problems;
-        liveness.note =
-          liveness.verdict === "passed"
-            ? "改动测试库的数据后响应随之变化、撤销后恢复原值，证明响应来自实际查询，不是硬编码或假数据。"
-            : problems.join("；");
+        const liveness = await runLivenessCheck({ url, probeCaseId: probe.case_id, mutateFixture, businessPaths: livenessPaths });
         results.liveness = liveness;
       }
     } else {
@@ -505,6 +454,157 @@ export async function verifyAgainstDatabase({
     if (!server.killed) server.kill("SIGKILL");
   }
   return results;
+}
+
+const PROBE_TIMEOUT_MS = 20_000;
+
+async function probeFetch(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: response.status, ok: response.ok, text, json };
+}
+
+/** 活性探针的响应必须是 2xx 的 JSON 业务响应，而不是错误页/错误信封。 */
+function checkProbeResponse(response, label) {
+  const problems = [];
+  if (!response.ok) problems.push(`${label}响应为 HTTP ${response.status}，不是有效业务响应`);
+  else if (response.json === null || typeof response.json !== "object") problems.push(`${label}响应不是 JSON 对象/数组`);
+  else if (
+    !Array.isArray(response.json) &&
+    (response.json.success === false || (response.json.error !== undefined && response.json.error !== null))
+  ) {
+    problems.push(`${label}响应是错误信封`);
+  }
+  return problems;
+}
+
+/** 按声明的业务路径（如 "data.list"）取值；路径不存在返回 { found:false }。 */
+function readBusinessPaths(json, paths) {
+  const out = {};
+  for (const path of paths) {
+    let current = json;
+    let found = true;
+    for (const key of path.split(".")) {
+      if (current !== null && typeof current === "object" && key in current) current = current[key];
+      else {
+        found = false;
+        break;
+      }
+    }
+    out[path] = found ? { found: true, value: current } : { found: false };
+  }
+  return out;
+}
+
+const businessSnapshot = (json, paths) => JSON.stringify(readBusinessPaths(json, paths));
+const missingPaths = (json, paths) =>
+  Object.entries(readBusinessPaths(json, paths)).filter(([, entry]) => !entry.found).map(([path]) => path);
+
+/**
+ * 活性检查（R2-02/R2-03）：改动测试库 → 读探针 → 撤销 → 读回。
+ * 导出以便用故障注入直接测试。`mutateFixture` 为 { mutate, undo } 或返回 undo 的函数。
+ */
+export async function runLivenessCheck({ url, probeCaseId, mutateFixture, businessPaths = [] }) {
+  // A-01：不靠字段名黑名单猜「哪些变化算业务变化」——必须显式声明受改动影响的业务路径，
+  // 只比较这些路径的值；元数据（updatedAt 等）变化不会被当成业务变化。
+  // 没声明就不改动数据库：无法断言的改动没有意义，还会留下残留风险。
+  if (!Array.isArray(businessPaths) || businessPaths.length === 0) {
+    return {
+      performed: false,
+      verdict: "not_run",
+      probe_case_id: probeCaseId,
+      problems: [],
+      note: "未声明受改动影响的业务路径（--liveness-path，如 data.list），未执行活性检查，也未改动测试库。",
+    };
+  }
+  const liveness = { performed: true, probe_case_id: probeCaseId };
+  const problems = [];
+  // 兼容两种形态：{ mutate, undo }（推荐：撤销动作在改动开始前就已确定），
+  // 或返回 undo 的函数（旧形态，改动本身抛错时无法撤销）。
+  const plan =
+    typeof mutateFixture === "function"
+      ? { mutate: mutateFixture, undo: null }
+      : { mutate: mutateFixture.mutate, undo: mutateFixture.undo };
+  let undo = plan.undo;
+  let mutationStarted = false;
+  let before = null;
+  let after = null;
+  try {
+    before = await probeFetch(url);
+    liveness.before_head = before.text.slice(0, 300);
+    const beforeProblems = checkProbeResponse(before, "改动前");
+    problems.push(...beforeProblems);
+    if (beforeProblems.length === 0) {
+      const absent = missingPaths(before.json, businessPaths);
+      if (absent.length > 0) problems.push(`声明的业务路径在响应中不存在：${absent.join(", ")}`);
+    }
+    mutationStarted = true; // 命令可能部分生效后才抛错：从此刻起撤销必须尝试
+    const returned = await plan.mutate();
+    if (!undo && typeof returned === "function") undo = returned;
+    after = await probeFetch(url);
+    liveness.after_head = after.text.slice(0, 300);
+    liveness.after_status = after.status;
+    const afterProblems = checkProbeResponse(after, "改动后");
+    problems.push(...afterProblems);
+    liveness.changed_after_mutation =
+      afterProblems.length === 0 && beforeProblems.length === 0
+        ? businessSnapshot(before.json, businessPaths) !== businessSnapshot(after.json, businessPaths)
+        : null;
+  } catch (error) {
+    liveness.error = String(error?.message ?? error);
+    liveness.changed_after_mutation = null;
+  } finally {
+    if (mutationStarted && undo) {
+      try {
+        await undo();
+        liveness.undo_attempted = true;
+        liveness.undo_succeeded = true;
+      } catch (error) {
+        liveness.undo_attempted = true;
+        liveness.undo_succeeded = false;
+        liveness.undo_error = String(error?.message ?? error);
+      }
+    } else {
+      liveness.undo_attempted = false;
+      liveness.undo_succeeded = null;
+    }
+  }
+  if (mutationStarted && !undo) problems.push("改动已开始但没有撤销动作：测试库可能残留本次改动");
+  if (liveness.undo_succeeded === true) {
+    try {
+      const restored = await probeFetch(url);
+      const restoredProblems = checkProbeResponse(restored, "撤销后");
+      liveness.restored_after_undo =
+        restoredProblems.length === 0 && before?.json !== undefined && before?.json !== null
+          ? businessSnapshot(before.json, businessPaths) === businessSnapshot(restored.json, businessPaths)
+          : null;
+      problems.push(...restoredProblems);
+    } catch (error) {
+      liveness.restored_after_undo = null;
+      liveness.restore_check_error = String(error?.message ?? error);
+    }
+  } else {
+    liveness.restored_after_undo = null;
+  }
+  if (liveness.error) problems.push(`活性探测出错：${liveness.error}`);
+  if (liveness.changed_after_mutation !== true) {
+    problems.push("改动测试库的数据后业务响应没有变化 —— 无法证明该接口真的在查库（可能是硬编码或假数据）");
+  }
+  if (mutationStarted && liveness.undo_succeeded !== true) problems.push("撤销未成功：测试库可能残留本次改动");
+  if (liveness.undo_succeeded === true && liveness.restored_after_undo !== true) problems.push("撤销后响应未恢复原值");
+  liveness.verdict = problems.length === 0 ? "passed" : "failed";
+  liveness.problems = problems;
+  liveness.note =
+    liveness.verdict === "passed"
+      ? "改动测试库的数据后业务响应随之变化、撤销后恢复原值，证明响应来自实际查询，不是硬编码或假数据。"
+      : problems.join("；");
+  return liveness;
 }
 
 /**
@@ -530,18 +630,32 @@ export function summarizeValidation(validation) {
   push("liveness", validation.runtime?.liveness?.verdict, validation.runtime?.liveness?.problems);
 
   const failed = checks.filter((check) => check.verdict === "failed");
-  const ran = checks.filter((check) => check.verdict !== "not_run");
-  const verdict = failed.length > 0 ? "failed" : ran.length === 0 ? "not_run" : "passed";
+  const runtimeChecks = checks.filter((check) => check.name !== "no_api_proxy");
+  const ran = runtimeChecks.filter((check) => check.verdict !== "not_run");
+  // R2-06：静态检查（no_api_proxy）通过不等于运行验收通过。必需的运行检查：
+  // 安装/类型检查/构建、服务启动、至少一个已执行的验收用例、活性检查；
+  // 前端渲染仅在生成了前端时必需（runtime.frontend_render 存在即视为适用）。
+  const required = ["install", "typecheck", "build", "server_start", "liveness"];
+  if (validation.runtime?.frontend_render) required.push("frontend_render");
+  const missing = required.filter((name) => (checks.find((check) => check.name === name)?.verdict ?? "not_run") !== "passed");
+  const acceptanceRan = checks.some((check) => check.name.startsWith("acceptance_case:") && check.verdict === "passed");
+  if (!acceptanceRan) missing.push("acceptance_case");
+  const staticVerdict = checks.find((check) => check.name === "no_api_proxy")?.verdict ?? "not_run";
+  const verdict = failed.length > 0 ? "failed" : ran.length === 0 ? "not_run" : missing.length > 0 ? "partial" : "passed";
   return {
     verdict,
+    static_verdict: staticVerdict,
+    missing_required: verdict === "passed" ? [] : missing,
     checks,
     failed_checks: failed,
     note:
       verdict === "failed"
         ? "存在失败的验证项；该代码包不得标记为 complete。"
         : verdict === "not_run"
-          ? "未执行任何运行时验证。未验证 ≠ 通过。"
-          : "所有已执行的验证项均通过。仍不覆盖未执行的检查项。",
+          ? "未执行任何运行时验证（仅静态检查不算运行验收）。未验证 ≠ 通过。"
+          : verdict === "partial"
+            ? `运行验收不完整，未通过/未执行的必需检查：${missing.join(", ")}。`
+            : "所有必需的运行验收项均通过。",
   };
 }
 

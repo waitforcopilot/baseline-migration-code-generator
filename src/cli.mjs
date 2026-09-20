@@ -31,7 +31,7 @@ const USAGE = `用法：
   code-generator generate --spec <spec-package> --architecture <architecture.json> --out <output-dir>
                           [--verify] [--verify-port <port>]
                           [--db-host <h> --db-port <p> --db-user <u> --db-password <p> --db-name <n>]
-                          [--liveness-mutate "<cmd>" --liveness-undo "<cmd>"]
+                          [--liveness-mutate "<cmd>" --liveness-undo "<cmd>" --liveness-path <a.b[,c.d]>]
                           [--allow-write-verification]   # 允许执行写用例（会真的写测试库）
   code-generator inspect --spec <spec-package>
   code-generator adapters
@@ -164,11 +164,12 @@ async function main(argv) {
           allowWriteCases: rest.includes("--allow-write-verification"),
           frontend: implementationMap.frontend,
           componentsSpec: input.has("spec/components.json") ? input.readJson("spec/components.json") : null,
+          livenessPaths: (flag(rest, "--liveness-path") ?? "").split(",").map((path) => path.trim()).filter(Boolean),
           mutateFixture:
             mutateCommand && undoCommand
-              ? async () => {
-                  shell(mutateCommand, "--liveness-mutate");
-                  return async () => shell(undoCommand, "--liveness-undo");
+              ? {
+                  mutate: async () => shell(mutateCommand, "--liveness-mutate"),
+                  undo: async () => shell(undoCommand, "--liveness-undo"),
                 }
               : null,
         });
@@ -215,6 +216,8 @@ async function main(argv) {
           requests: validation.runtime?.requests?.length ?? 0,
           liveness: validation.runtime?.liveness?.verdict ?? "not_run",
           verdict: summary.verdict,
+          static_verdict: summary.static_verdict,
+          missing_required: summary.missing_required,
           failed_checks: summary.failed_checks.map((check) => check.name),
         },
       },

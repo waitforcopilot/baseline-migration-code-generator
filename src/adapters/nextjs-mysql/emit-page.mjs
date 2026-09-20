@@ -131,7 +131,22 @@ function behaviorForControl(behaviors, componentId, controlIndex) {
   );
 }
 
-function renderControl({ control, component, behaviors, deviations, implementedOperations, assetMarkup }) {
+/**
+ * R2-01：控件事件绑定到页面状态，而不是一律 reload 同一个固定 URL。
+ * 只有能在 API 契约里证明对应参数（behavior=pagination_page / filter）时才接线；
+ * 否则如实记偏差并不挂 handler。
+ */
+function classifyControl({ control, behavior, wiring }) {
+  const label = `${control.accessible_name ?? ""} ${control.visible_text ?? ""}`;
+  if (control.tag === "select" && control.name && wiring.filterParams.includes(control.name)) return "filter-select";
+  if (!behavior) return null;
+  if (/下一页|next/i.test(label)) return wiring.pageParam ? "page-next" : "page-next-unproven";
+  if (/上一页|previous|prev/i.test(label)) return wiring.pageParam ? "page-prev" : "page-prev-unproven";
+  if (/查询|搜索|search|query/i.test(label) && wiring.filterParams.length > 0) return "search";
+  return "reload";
+}
+
+function renderControl({ control, component, behaviors, deviations, implementedOperations, assetMarkup, wiring }) {
   const behavior = behaviorForControl(behaviors, component.component_id, control.control_index);
   const triggered = (behavior?.triggered_operations ?? []).filter((id) => implementedOperations.has(id));
   const attributes = [
@@ -159,8 +174,26 @@ function renderControl({ control, component, behaviors, deviations, implementedO
   if (control.rect?.height) controlStyle.minHeight = `${control.rect.height}px`;
   if (Object.keys(controlStyle).length > 0) attributes.push(`style={${JSON.stringify(controlStyle)}}`);
 
-  if (behavior && triggered.length > 0) {
-    attributes.push(`onClick={() => void reload()}`);
+  const role = classifyControl({ control, behavior, wiring });
+  const selectObserved = role === "filter-select" && (behavior?.status === "ok" || wiring.observedFilterValues.has(control.name));
+  const clickHandlers = {
+    "page-next": "onClick={() => setPage((current) => current + 1)}",
+    "page-prev": "onClick={() => setPage((current) => Math.max(FIRST_PAGE, current - 1))}",
+    search: "onClick={() => { setPage(FIRST_PAGE); setApplied({ ...draft }); }}",
+    reload: "onClick={() => void reload()}",
+  };
+  const wired =
+    role === "filter-select"
+      ? selectObserved
+      : behavior && triggered.length > 0 && Object.hasOwn(clickHandlers, role ?? "");
+  if (role === "filter-select" && wired) {
+    attributes.push(
+      `value={draft[${jsx(control.name)}] ?? ""}`,
+      `onChange={(event) => setDraft((current) => ({ ...current, [${jsx(control.name)}]: event.target.value }))}`,
+      `data-behavior=${jsx(behavior?.behavior_id ?? "filter-select")}`,
+    );
+  } else if (wired) {
+    attributes.push(clickHandlers[role]);
     attributes.push(`data-behavior=${jsx(behavior.behavior_id)}`);
   } else {
     // 没有观察到的行为就不挂 handler。渲染出来是为了保真，不是为了假装能用。
@@ -171,7 +204,9 @@ function renderControl({ control, component, behaviors, deviations, implementedO
         component_id: component.component_id,
         control_index: control.control_index,
         control_identity: control.accessible_name ?? control.icon?.source ?? `<${control.tag}>`,
-        note: behavior
+        note: role?.endsWith("-unproven")
+          ? "该控件是翻页控件，但 API 契约里没有 behavior=pagination_page 的参数，无法证明翻页如何传参；不挂 handler，属于核心业务缺口。"
+          : behavior
           ? "该控件的交互被观察到了，但它触发的操作没有被生成（Spec 拒绝了该操作），因此不挂 handler。"
           : "本次采集没有观察到该控件的交互效果，因此不生成任何点击行为 —— 不编造。",
       });
@@ -195,7 +230,17 @@ function renderControl({ control, component, behaviors, deviations, implementedO
     });
   }
   if (control.tag === "select") {
-    return `<select ${attributes.join(" ")} defaultValue="" />`;
+    if (role !== "filter-select" || !wired) return `<select ${attributes.join(" ")} defaultValue="" />`;
+    // 选项只来自观察：空值 = 未筛选（无筛选参数的操作已被观察）；其余为行为里实际选过的值。
+    const observed = [...(wiring.observedFilterValues.get(control.name) ?? [])];
+    deviations.push({
+      kind: "select_option_labels_unresolved",
+      component_id: component.component_id,
+      control_index: control.control_index,
+      note: "下拉选项的展示文案没有被逐项采集，选项文案用观察到的取值本身；未观察过的取值不生成。",
+    });
+    const options = [`<option value="">{""}</option>`, ...observed.map((value) => `<option value=${jsx(value)}>{${jsx(value)}}</option>`)];
+    return `<select ${attributes.join(" ")}>${options.join("")}</select>`;
   }
   if (control.tag === "input") {
     const extra = control.placeholder ? ` placeholder=${jsx(control.placeholder)}` : "";
@@ -298,7 +343,7 @@ function renderRepeating({ component, deviations }) {
   };
 }
 
-function renderComponent({ component, tree, behaviors, deviations, implementedOperations, assetMarkup, depth = 0 }) {
+function renderComponent({ component, tree, behaviors, deviations, implementedOperations, assetMarkup, wiring, depth = 0 }) {
   const pad = "  ".repeat(depth + 3);
   const tag = /^[a-z][a-z0-9]*$/.test(component.tag ?? "") ? component.tag : "div";
   const style = styleObject(component);
@@ -368,12 +413,12 @@ function renderComponent({ component, tree, behaviors, deviations, implementedOp
   }
 
   for (const control of component.controls) {
-    lines.push(`${pad}  ${renderControl({ control, component, behaviors, deviations, implementedOperations, assetMarkup })}`);
+    lines.push(`${pad}  ${renderControl({ control, component, behaviors, deviations, implementedOperations, assetMarkup, wiring })}`);
   }
 
   for (const child of tree.childrenOf.get(component.component_id) ?? []) {
     lines.push(
-      renderComponent({ component: child, tree, behaviors, deviations, implementedOperations, assetMarkup, depth: depth + 1 }),
+      renderComponent({ component: child, tree, behaviors, deviations, implementedOperations, assetMarkup, wiring, depth: depth + 1 }),
     );
   }
 
@@ -440,8 +485,29 @@ export function emitPageFile({ componentsSpec, behaviorsSpec, apiOperations, imp
 
   const requestUrl = new URL(drivingApi.exact_url);
   const query = requestUrl.search;
+  const sameRoute = apiOperations.filter(
+    (operation) => operation.method === drivingApi.method && operation.path_template === drivingApi.path_template,
+  );
+  const allParams = sameRoute.flatMap((operation) => (operation.request?.parameters ?? []).filter((param) => param.source === "query"));
+  const pageParamSpec = allParams.find((param) => param.behavior === "pagination_page") ?? null;
+  const filterParams = [...new Set(allParams.filter((param) => param.behavior === "filter").map((param) => param.name))];
+  const managed = new Set([pageParamSpec?.name, ...filterParams].filter(Boolean));
+  const baseQuery = new URLSearchParams();
+  for (const [key, value] of requestUrl.searchParams) if (!managed.has(key)) baseQuery.append(key, value);
+  // 下拉选项只取行为里真实选过的值。
+  const observedFilterValues = new Map();
+  for (const behavior of behaviors) {
+    if (behavior.action !== "select" || behavior.status !== "ok") continue;
+    const name = behavior.control?.id;
+    const value = behavior.requested_target?.value;
+    if (!filterParams.includes(name) || value === null || value === undefined) continue;
+    if (!observedFilterValues.has(name)) observedFilterValues.set(name, new Set());
+    observedFilterValues.get(name).add(String(value));
+  }
+  const wiring = { pageParam: pageParamSpec?.name ?? null, filterParams, observedFilterValues };
+  const firstPage = pageParamSpec?.example ?? 1;
   const body = tree.roots
-    .map((component) => renderComponent({ component, tree, behaviors, deviations, implementedOperations, assetMarkup }))
+    .map((component) => renderComponent({ component, tree, behaviors, deviations, implementedOperations, assetMarkup, wiring }))
     .join("\n");
 
   const source = `"use client";
@@ -453,7 +519,20 @@ export function emitPageFile({ componentsSpec, behaviorsSpec, apiOperations, imp
 // 不要手改本文件 —— 需要修改请改 Spec 并重新生成。
 import { useCallback, useEffect, useState } from "react";
 
-const DATA_ENDPOINT = ${jsx(`${requestUrl.pathname}${query}`)};
+const DATA_PATH = ${jsx(requestUrl.pathname)};
+const BASE_QUERY = ${jsx(baseQuery.toString())};
+const PAGE_PARAM = ${jsx(wiring.pageParam)} as string | null;
+const FIRST_PAGE = ${Number(firstPage)};
+
+/** 请求地址由页码与已应用的筛选拼出；不再固定为采集样本的 URL。 */
+function buildEndpoint(page: number, filters: Record<string, string>): string {
+  const params = new URLSearchParams(BASE_QUERY);
+  if (PAGE_PARAM !== null) params.set(PAGE_PARAM, String(page));
+  for (const [name, value] of Object.entries(filters)) {
+    if (value !== "") params.set(name, value);
+  }
+  return \`\${DATA_PATH}?\${params.toString()}\`;
+}
 
 /** 按路径安全读取未知形状的响应，避免对 unknown 做隐式 any 索引。 */
 function readPath(source: unknown, path: readonly string[]): unknown {
@@ -469,9 +548,13 @@ export default function Page() {
   const [payload, setPayload] = useState<unknown>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
+  const [page, setPage] = useState<number>(FIRST_PAGE);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [applied, setApplied] = useState<Record<string, string>>({});
+
+  const load = useCallback(async (targetPage: number, filters: Record<string, string>) => {
     try {
-      const response = await fetch(DATA_ENDPOINT, { headers: { accept: "application/json" } });
+      const response = await fetch(buildEndpoint(targetPage, filters), { headers: { accept: "application/json" } });
       if (!response.ok) {
         // 后端拒绝（例如 501 未支持的请求形态）必须显示出来，不能静默留空。
         setError(\`data request failed: HTTP \${response.status}\`);
@@ -486,9 +569,11 @@ export default function Page() {
     }
   }, []);
 
+  const reload = () => load(page, applied);
+
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    void load(page, applied);
+  }, [load, page, applied]);
 
   return (
     <main data-generated-page=${jsx(routePath)}>
