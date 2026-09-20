@@ -1,5 +1,21 @@
 # code-generator：第三阶段目标代码生产迁移与开发
 
+## 角色、输入输出与执行入口
+
+| 工作 | 默认模型 |
+|---|---|
+| 实现与复杂修复 | Claude Opus 5 |
+| 常规批量修复与补测 | Claude Sonnet 5 |
+| 冻结候选的正式执行 | Composer 2.5 |
+| 独立审计 | GPT-5.6 Sol High/Max |
+| 视觉第二复核 | Grok 4.6 |
+
+完整角色权限、模型身份核对、候选交接及本项目输入/输出要求见 [角色与模型策略](docs/role-model-policy.md)。该文件保存在本仓库内，单独搬移仍可使用。模型由宿主选择；本文不能自动切换或证明模型身份，未能确认时必须标明“未核实”。
+
+本阶段只读输入指定 spec-package 与 architecture.json，输出 code-package。正式执行 adapters / inspect / generate 及授权的 --verify；不得访问原站补证、回写 Spec 或用失败验证宣称通过。
+
+运行命令见下方“实际可用的安装 / 运行 / 测试命令”；输出布局是交付要求，是否实际产出以本次清单、缺口及独立审计为准。编码自测不等于正式验收，正式执行者和产物作者均不签署自身候选的独立 PASS。
+
 ## 目标及现有骨架审计
 
 消费Spec包和项目组架构输入，输出前后端目标工程。目标骨架在本阶段初始化；阶段1/2不依赖它。
@@ -56,7 +72,9 @@ output/<package-id>/
 
 - 旧项目只读来源：`/Users/waitforpro/source/ai-website-cloner-baseline`。
 - 本次文档核查的旧仓库 HEAD：`e36e4021058e5ec155d38d3652a90ce066b1a9df`（2026-09-20）。开始迁移时核对 HEAD 和工作区差异；若有变化，记录实际来源，不宣称仍使用此基线。
-- 本项目当前只有目录与模板，尚无可执行功能。下述任务是待实施迁移方案，不是已完成能力。
+- ~~本项目当前只有目录与模板，尚无可执行功能。~~ 2026-09-20 已完成第一轮迁移：
+  本项目现在有可运行入口与测试。**但不是所有任务都完成** —— 逐项状态以
+  [docs/migration-progress.md](docs/migration-progress.md) 为准，不要把本 README 的任务清单当作已完成清单。
 - 迁移以保留经过验证的行为为目标，允许抽取和适配，不允许整包复制旧编排。旧历史 Run 仅可作只读、脱敏后的回归输入，不能当新采集或完整成功样本。
 - 工具实现建议先沿用旧代码的 Node.js ESM（旧项目 engines 为 Node >=24），便于迁移 `.mjs`；这不是目标应用的技术栈限制。仅安装实际依赖，直接 import 的包须直接声明，不依赖旧仓库 node_modules 或全局环境。
 
@@ -69,9 +87,34 @@ output/<package-id>/
 当前manifest草案只定义包外壳，不是业务Spec schema。第一轮实现须把本README要求的实际文件登记进files并写明版本。缺输入可完成本地实现与夹具验证，不得冒充完成真实目标验收。
 跨仓库格式调整需输出具体交接说明，由各仓库任务同步兼容副本；单仓库任务不擅自编辑兄弟仓库。不得新建第四个共享源码项目、依赖兄弟源码或使用软链接绕过隔离。
 
+## 实际可用的安装 / 运行 / 测试命令
+
+以下命令均在本机实际执行过（Node v24.18.0），不是计划。生成器自身**无第三方依赖**；
+依赖只出现在它生成的工程里。
+
+```bash
+node src/cli.mjs adapters                         # 列出**已实现**的适配器（当前只有一个）
+node src/cli.mjs inspect --spec <Spec包>          # 只读核对身份与 readiness
+node src/cli.mjs generate --spec <Spec包> --architecture <architecture.json> --out <空目录>
+
+# 加上真实验证：安装依赖 → typecheck → 生产构建 → 起服务 → 按验收用例打真请求
+node src/cli.mjs generate --spec <Spec包> --architecture <architecture.json> --out <空目录> \
+  --verify --verify-port 3999 \
+  --db-host 127.0.0.1 --db-port 3306 --db-user <u> --db-password <p> --db-name <n> \
+  --liveness-mutate "<在授权测试库上做一次可逆改动的命令>" \
+  --liveness-undo   "<撤销该改动的命令>"
+
+npm test                                          # node --test tests/*.test.mjs
+```
+
+`--liveness-mutate/--liveness-undo` 是「改数据 → 响应跟着变 → 撤销后恢复」的活性检查。
+**没有这一步，build 通过和 HTTP 200 都不足以说明后端真的在查库。**
+生成器自身不带数据库驱动，也不猜该改哪一行 —— 命令由调用方显式提供。
+
 ## 开始方式与迁移报告
 
-先阅读本项目AGENTS和本README，再阅读表内对应旧源码及其import依赖；只在本项目实施任务。已有 `src/` 子目录只是占位，可按上述职责增加模块，不必保持空目录名字作为设计约束。
-当前没有可运行迁移命令。建立package/CLI后，在此文档更新真实安装、运行和测试命令；禁止把上述建议命令写成已经验证可用。
+先阅读本项目 AGENTS、本 README 和角色与模型策略。编码任务再按需阅读迁移来源及其 import 依赖；执行与审计任务按对应角色边界开展。保留当前已有实现与用户修改，不能将源码目录当作空白骨架覆盖。
+实际可用的命令见上一节「实际可用的安装 / 运行 / 测试命令」，均已在本机执行过。
+本轮的迁移范围、逐项任务状态、实际测试原始输出与未完成项见 [docs/migration-progress.md](docs/migration-progress.md)。
 每批迁移在本项目 `docs/migration-progress.md` 记录来源提交、迁移/拆分文件、保留语义、实际测试命令与原始结果、完成任务编号和未完成项。该文件是实施交接，不是新的治理平台。
 用户自行提交Gitee：不自动commit、push、建远程或部署。README/AGENTS的修改不代表功能迁移完成。
