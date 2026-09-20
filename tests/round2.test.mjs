@@ -237,7 +237,7 @@ test("R2-03：改动部分生效后抛错，撤销仍必须执行", async () => 
 });
 
 test("R2-03：撤销失败与旧形态（无预置 undo）的改动抛错必须阻断", async () => {
-  const handler = (req, res) => res.end(JSON.stringify({ ok: 1 }));
+  const handler = (req, res) => res.end(JSON.stringify({ data: 1 }));
   await withServer(handler, async (url) => {
     const undoFails = await runLivenessCheck({
       url,
@@ -286,4 +286,32 @@ test("R2-06：仅静态检查通过不是 passed；缺必需运行检查是 part
   });
   assert.equal(partial.verdict, "partial");
   assert.ok(partial.missing_required.includes("liveness"));
+});
+
+test("B-01：改动前基线无效时不得执行 mutate/undo", async () => {
+  for (const variant of ["http500", "error-envelope", "missing-path"]) {
+    let mutates = 0;
+    let undos = 0;
+    const handler = (req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (variant === "http500") {
+        res.statusCode = 500;
+        return res.end(JSON.stringify({ error: "db down" }));
+      }
+      if (variant === "error-envelope") return res.end(JSON.stringify({ success: false, error: "denied", data: { list: [] } }));
+      res.end(JSON.stringify({ data: {} }));
+    };
+    await withServer(handler, async (url) => {
+      const liveness = await runLivenessCheck({
+        url,
+        probeCaseId: "c",
+        businessPaths: ["data.list"],
+        mutateFixture: { mutate: async () => { mutates++; }, undo: async () => { undos++; } },
+      });
+      assert.equal(liveness.verdict, "failed", variant);
+      assert.equal(mutates, 0, `${variant}: mutate 必须为 0`);
+      assert.equal(undos, 0, `${variant}: undo 必须为 0`);
+      assert.equal(liveness.mutation_skipped, true);
+    });
+  }
 });

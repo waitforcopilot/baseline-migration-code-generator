@@ -544,6 +544,12 @@ export async function runLivenessCheck({ url, probeCaseId, mutateFixture, busine
       const absent = missingPaths(before.json, businessPaths);
       if (absent.length > 0) problems.push(`声明的业务路径在响应中不存在：${absent.join(", ")}`);
     }
+    // B-01：基线无效（非 2xx/非 JSON/错误信封/声明路径缺失）时禁止写库：
+    // 写前门禁，mutate 与 undo 都不会被调用。
+    if (problems.length > 0) {
+      liveness.mutation_skipped = true;
+      throw new Error(`改动前基线无效，已跳过数据库改动：${problems.join("；")}`);
+    }
     mutationStarted = true; // 命令可能部分生效后才抛错：从此刻起撤销必须尝试
     const returned = await plan.mutate();
     if (!undo && typeof returned === "function") undo = returned;
