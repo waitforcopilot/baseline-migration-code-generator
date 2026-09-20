@@ -1,0 +1,396 @@
+{
+  "$schema": "baseline/spec/behaviors/v1",
+  "spec_version": "1.0",
+  "behaviors": [
+    {
+      "behavior_id": "next-page-unfiltered",
+      "action": "click",
+      "trigger": "pager-next-unfiltered",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#next",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "next",
+        "class": "",
+        "accessible_identity": "下一页",
+        "icon_identity": null,
+        "disabled": false,
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-8",
+      "matched_control_index": 12,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [
+        "get-api-article-page-shape-09c5cb06b1f1"
+      ],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/next-page-unfiltered-before.png",
+        "after": "evidence/ui/screenshots/next-page-unfiltered-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "prev-page-unfiltered",
+      "action": "click",
+      "trigger": "pager-prev-unfiltered",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#prev",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "prev",
+        "class": "",
+        "accessible_identity": "上一页",
+        "icon_identity": null,
+        "disabled": false,
+        "rect": {
+          "x": 1231.59,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        }
+      },
+      "matched_component_id": null,
+      "matched_control_index": null,
+      "match_note": "行程点到的控件在页面观察里找不到同 tag 同矩形的对应项 —— 可能是交互后才出现的元素。",
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [
+        "get-api-article-page-shape-09c5cb06b1f1"
+      ],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/prev-page-unfiltered-before.png",
+        "after": "evidence/ui/screenshots/prev-page-unfiltered-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "select-status-draft",
+      "action": "select",
+      "trigger": "filter-status-draft",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#status",
+        "role": null,
+        "name": null,
+        "value": "0",
+        "url": null
+      },
+      "control": {
+        "tag": "select",
+        "id": "status",
+        "class": "",
+        "accessible_identity": "全部草稿已发布",
+        "icon_identity": null,
+        "disabled": false,
+        "rect": {
+          "x": 284,
+          "y": 94.5,
+          "width": 62,
+          "height": 19
+        }
+      },
+      "matched_component_id": "region-4",
+      "matched_control_index": 2,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": "0"
+      },
+      "triggered_operations": [],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/select-status-draft-before.png",
+        "after": "evidence/ui/screenshots/select-status-draft-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "click-search",
+      "action": "click",
+      "trigger": "search-click",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#search",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "search",
+        "class": "primary",
+        "accessible_identity": "查询",
+        "icon_identity": null,
+        "disabled": false,
+        "rect": {
+          "x": 358,
+          "y": 88,
+          "width": 58,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-4",
+      "matched_control_index": 3,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [
+        "get-api-article-page-shape-eb649526e8b8"
+      ],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/click-search-before.png",
+        "after": "evidence/ui/screenshots/click-search-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "click-next-page",
+      "action": "click",
+      "trigger": "pager-next",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#next",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "next",
+        "class": "",
+        "accessible_identity": "下一页",
+        "icon_identity": null,
+        "disabled": false,
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-8",
+      "matched_control_index": 12,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [
+        "get-api-article-page-shape-eb649526e8b8"
+      ],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/click-next-page-before.png",
+        "after": "evidence/ui/screenshots/click-next-page-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "click-refresh-icon",
+      "action": "click",
+      "trigger": "refresh-icon",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#refresh",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "refresh",
+        "class": "icon-btn",
+        "accessible_identity": "刷新",
+        "icon_identity": {
+          "tag": "svg",
+          "class": null,
+          "href": null,
+          "aria_label": null
+        },
+        "disabled": false,
+        "rect": {
+          "x": 498,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-4",
+      "matched_control_index": 5,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 0,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [
+        "get-api-article-page-shape-eb649526e8b8"
+      ],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/click-refresh-icon-before.png",
+        "after": "evidence/ui/screenshots/click-refresh-icon-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "click-export-opens-dialog",
+      "action": "click",
+      "trigger": "export-icon",
+      "status": "ok",
+      "error": null,
+      "mutates": false,
+      "requested_target": {
+        "selector": "#export",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "export",
+        "class": "icon-btn",
+        "accessible_identity": null,
+        "icon_identity": {
+          "tag": "svg",
+          "class": null,
+          "href": null,
+          "aria_label": null
+        },
+        "disabled": false,
+        "rect": {
+          "x": 542,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-4",
+      "matched_control_index": 6,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 0,
+        "visible_dialogs_after": 1,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/click-export-opens-dialog-before.png",
+        "after": "evidence/ui/screenshots/click-export-opens-dialog-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    },
+    {
+      "behavior_id": "click-disabled-bulk-delete",
+      "action": "click",
+      "trigger": "disabled-control",
+      "status": "disabled",
+      "error": "control is disabled; no interaction was performed",
+      "mutates": false,
+      "requested_target": {
+        "selector": "#locked",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "control": {
+        "tag": "button",
+        "id": "locked",
+        "class": "",
+        "accessible_identity": "批量删除",
+        "icon_identity": null,
+        "disabled": true,
+        "rect": {
+          "x": 586,
+          "y": 88,
+          "width": 86,
+          "height": 32
+        }
+      },
+      "matched_component_id": "region-4",
+      "matched_control_index": 7,
+      "match_note": null,
+      "observed_result": {
+        "url_before": "http://127.0.0.1:8971/article",
+        "url_after": "http://127.0.0.1:8971/article",
+        "visible_dialogs_before": 1,
+        "visible_dialogs_after": 1,
+        "control_value_before": "",
+        "control_value_after": ""
+      },
+      "triggered_operations": [],
+      "screenshots": {
+        "before": "evidence/ui/screenshots/click-disabled-bulk-delete-before.png",
+        "after": "evidence/ui/screenshots/click-disabled-bulk-delete-after.png"
+      },
+      "evidence_ref": "evidence/ui/journey.json"
+    }
+  ],
+  "unobserved_note": "本文件只包含本次采集实际走过的交互。任何未出现在这里的行为**未证明**，下游不得据此实现；需要时退回 collector 补采具体控件与操作。",
+  "evidence_ref": "evidence/ui/journey.json"
+}

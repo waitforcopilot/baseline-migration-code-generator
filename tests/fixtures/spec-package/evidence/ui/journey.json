@@ -1,0 +1,951 @@
+{
+  "steps": [
+    {
+      "step_id": "next-page-unfiltered",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "pager-next-unfiltered",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "先在未筛选状态下翻到第二页 —— 同一操作形态需要两页观察才能证明分页基数",
+      "requested": {
+        "selector": "#next",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "next",
+        "class": "",
+        "text": "下一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "next",
+        "class": "",
+        "text": "下一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 23 夹具文章 23 编辑甲 已发布 100 2026-09-01 09:00:00 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 20 夹具文章 20 编辑乙 已发布 103 2026-09-04 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 共 23 条 上一页 1 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 18 夹具文章 18 编辑乙 草稿 105 2026-09-06 09:00:00 17 夹具文章 17 编辑甲 已发布 106 2026-09-07 09:00:00 16 夹具文章 16 编辑乙 草稿 107 2026-09-08 09:00:00 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 14 夹具文章 14 编辑乙 已发布 109 2026-09-10 09:00:00 共 23 条 上一页 2 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "next-page-unfiltered-before.png",
+        "after": "next-page-unfiltered-after.png"
+      }
+    },
+    {
+      "step_id": "prev-page-unfiltered",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "pager-prev-unfiltered",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "翻回第一页",
+      "requested": {
+        "selector": "#prev",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "prev",
+        "class": "",
+        "text": "上一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1231.59,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "prev",
+        "class": "",
+        "text": "上一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1234.38,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 18 夹具文章 18 编辑乙 草稿 105 2026-09-06 09:00:00 17 夹具文章 17 编辑甲 已发布 106 2026-09-07 09:00:00 16 夹具文章 16 编辑乙 草稿 107 2026-09-08 09:00:00 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 14 夹具文章 14 编辑乙 已发布 109 2026-09-10 09:00:00 共 23 条 上一页 2 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 23 夹具文章 23 编辑甲 已发布 100 2026-09-01 09:00:00 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 20 夹具文章 20 编辑乙 已发布 103 2026-09-04 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 共 23 条 上一页 1 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "prev-page-unfiltered-before.png",
+        "after": "prev-page-unfiltered-after.png"
+      }
+    },
+    {
+      "step_id": "select-status-draft",
+      "action": "select",
+      "adapter": "generic",
+      "trigger": "filter-status-draft",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "把状态筛选切到草稿",
+      "requested": {
+        "selector": "#status",
+        "role": null,
+        "name": null,
+        "value": "0",
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "select",
+        "role": null,
+        "type": null,
+        "name_attr": "status",
+        "id": "status",
+        "class": "",
+        "text": "全部草稿已发布",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 284,
+          "y": 94.5,
+          "width": 62,
+          "height": 19
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "default",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "select",
+        "role": null,
+        "type": null,
+        "name_attr": "status",
+        "id": "status",
+        "class": "",
+        "text": "全部草稿已发布",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "0",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 284,
+          "y": 94.5,
+          "width": 62,
+          "height": 19
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "default",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 23 夹具文章 23 编辑甲 已发布 100 2026-09-01 09:00:00 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 20 夹具文章 20 编辑乙 已发布 103 2026-09-04 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 共 23 条 上一页 1 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 23 夹具文章 23 编辑甲 已发布 100 2026-09-01 09:00:00 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 20 夹具文章 20 编辑乙 已发布 103 2026-09-04 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 共 23 条 上一页 1 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "select-status-draft-before.png",
+        "after": "select-status-draft-after.png"
+      }
+    },
+    {
+      "step_id": "click-search",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "search-click",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "点击查询，触发带 status 参数的列表请求",
+      "requested": {
+        "selector": "#search",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "search",
+        "class": "primary",
+        "text": "查询",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 358,
+          "y": 88,
+          "width": 58,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(22, 119, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "search",
+        "class": "primary",
+        "text": "查询",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 358,
+          "y": 88,
+          "width": 58,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(22, 119, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 23 夹具文章 23 编辑甲 已发布 100 2026-09-01 09:00:00 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 20 夹具文章 20 编辑乙 已发布 103 2026-09-04 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 共 23 条 上一页 1 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 18 夹具文章 18 编辑乙 草稿 105 2026-09-06 09:00:00 16 夹具文章 16 编辑乙 草稿 107 2026-09-08 09:00:00 共 15 条 上一页 1 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "click-search-before.png",
+        "after": "click-search-after.png"
+      }
+    },
+    {
+      "step_id": "click-next-page",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "pager-next",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "翻到第二页，暴露 pageNo 与 offset 的关系",
+      "requested": {
+        "selector": "#next",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "next",
+        "class": "",
+        "text": "下一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "next",
+        "class": "",
+        "text": "下一页",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [],
+        "rect": {
+          "x": 1328,
+          "y": 502,
+          "width": 72,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 22 夹具文章 22 编辑乙 草稿 101 2026-09-02 09:00:00 21 夹具文章 21 编辑甲 草稿 102 2026-09-03 09:00:00 19 夹具文章 19 编辑甲 草稿 104 2026-09-05 09:00:00 18 夹具文章 18 编辑乙 草稿 105 2026-09-06 09:00:00 16 夹具文章 16 编辑乙 草稿 107 2026-09-08 09:00:00 共 15 条 上一页 1 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "click-next-page-before.png",
+        "after": "click-next-page-after.png"
+      }
+    },
+    {
+      "step_id": "click-refresh-icon",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "refresh-icon",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "点击只有图标、无可见文本的刷新按钮",
+      "requested": {
+        "selector": "#refresh",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "refresh",
+        "class": "icon-btn",
+        "text": null,
+        "aria_label": "刷新",
+        "title": "刷新",
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [
+          {
+            "tag": "svg",
+            "class": null,
+            "href": null,
+            "aria_label": null
+          }
+        ],
+        "rect": {
+          "x": 498,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "flex",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "refresh",
+        "class": "icon-btn",
+        "text": null,
+        "aria_label": "刷新",
+        "title": "刷新",
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [
+          {
+            "tag": "svg",
+            "class": null,
+            "href": null,
+            "aria_label": null
+          }
+        ],
+        "rect": {
+          "x": 498,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "flex",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "click-refresh-icon-before.png",
+        "after": "click-refresh-icon-after.png"
+      }
+    },
+    {
+      "step_id": "click-export-opens-dialog",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "export-icon",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "点击无名导出按钮，打开模态弹窗",
+      "requested": {
+        "selector": "#export",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "ok",
+      "error": null,
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "export",
+        "class": "icon-btn",
+        "text": null,
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [
+          {
+            "tag": "svg",
+            "class": null,
+            "href": null,
+            "aria_label": null
+          }
+        ],
+        "rect": {
+          "x": 542,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "flex",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "export",
+        "class": "icon-btn",
+        "text": null,
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": false,
+        "icons": [
+          {
+            "tag": "svg",
+            "class": null,
+            "href": null,
+            "aria_label": null
+          }
+        ],
+        "rect": {
+          "x": 542,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(0, 0, 0)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "pointer",
+          "display": "flex",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [
+          {
+            "tag": "dialog",
+            "role": null,
+            "class": "",
+            "text": "文章详情导出任务已提交（夹具）。关闭"
+          }
+        ],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页 文章详情 导出任务已提交（夹具）。 关闭"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "click-export-opens-dialog-before.png",
+        "after": "click-export-opens-dialog-after.png"
+      }
+    },
+    {
+      "step_id": "click-disabled-bulk-delete",
+      "action": "click",
+      "adapter": "generic",
+      "trigger": "disabled-control",
+      "mutates": false,
+      "write_kind": null,
+      "ownership_token": null,
+      "cleanup_for": null,
+      "description": "点击 disabled 控件，验证如实记为 disabled 而不是超时",
+      "requested": {
+        "selector": "#locked",
+        "role": null,
+        "name": null,
+        "value": null,
+        "url": null
+      },
+      "status": "disabled",
+      "error": "control is disabled; no interaction was performed",
+      "control_before": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "locked",
+        "class": "",
+        "text": "批量删除",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": true,
+        "icons": [],
+        "rect": {
+          "x": 586,
+          "y": 88,
+          "width": 86,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(191, 191, 191)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "not-allowed",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "control_after": {
+        "tag": "button",
+        "role": null,
+        "type": "button",
+        "name_attr": null,
+        "id": "locked",
+        "class": "",
+        "text": "批量删除",
+        "aria_label": null,
+        "title": null,
+        "alt": null,
+        "placeholder": null,
+        "value": "",
+        "checked": null,
+        "disabled": true,
+        "icons": [],
+        "rect": {
+          "x": 586,
+          "y": 88,
+          "width": 86,
+          "height": 32
+        },
+        "style": {
+          "color": "rgb(191, 191, 191)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "cursor": "not-allowed",
+          "display": "block",
+          "visibility": "visible"
+        }
+      },
+      "page_before": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [
+          {
+            "tag": "dialog",
+            "role": null,
+            "class": "",
+            "text": "文章详情导出任务已提交（夹具）。关闭"
+          }
+        ],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页 文章详情 导出任务已提交（夹具）。 关闭"
+      },
+      "page_after": {
+        "url": "http://127.0.0.1:8971/article",
+        "title": "内容管理 · 文章列表",
+        "scroll": {
+          "x": 0,
+          "y": 0
+        },
+        "visible_dialogs": [
+          {
+            "tag": "dialog",
+            "role": null,
+            "class": "",
+            "text": "文章详情导出任务已提交（夹具）。关闭"
+          }
+        ],
+        "iframes": [],
+        "text_digest": "夹具管理后台 内容管理 文章管理 分类管理 状态 全部 草稿 已发布 查询 重置 批量删除 标题 新建 按标题删除 — ID 标题 作者 状态 浏览 创建时间 15 夹具文章 15 编辑甲 草稿 108 2026-09-09 09:00:00 13 夹具文章 13 编辑甲 草稿 110 2026-09-11 09:00:00 12 夹具文章 12 编辑乙 草稿 111 2026-09-12 09:00:00 10 夹具文章 10 编辑乙 草稿 113 2026-09-14 09:00:00 9 夹具文章 9 编辑甲 草稿 114 2026-09-15 09:00:00 共 15 条 上一页 2 下一页 文章详情 导出任务已提交（夹具）。 关闭"
+      },
+      "page_settled_after": {
+        "settled": true
+      },
+      "adapter_handling": null,
+      "cleanup_verification": null,
+      "screenshots": {
+        "before": "click-disabled-bulk-delete-before.png",
+        "after": "click-disabled-bulk-delete-after.png"
+      }
+    }
+  ],
+  "mutations_performed": [],
+  "main_phase_error": null,
+  "cleanup": {
+    "required": false,
+    "cleanup_steps_executed": 0,
+    "verified": 0,
+    "unverified": [],
+    "unclosed_creates": [],
+    "closed": true
+  }
+}

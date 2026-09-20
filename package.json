@@ -1,0 +1,21 @@
+{
+  "name": "@baseline/code-generator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "第三阶段：消费 Spec 包与架构输入，生成并验证目标工程（code-package）",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "code-generator": "src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "generate": "node src/cli.mjs generate"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}

@@ -1,0 +1,278 @@
+# code-generator 迁移进度（第一轮）
+
+> 本文件是实施交接记录，不是验收结论。
+> **本轮没有项目组的最终架构输入。** 下面所有「验证通过」都是在一个本地受控夹具架构
+> （Next.js Route Handlers + mysql2 + 一次性 MySQL 实例）上取得的，
+> 不构成「已按项目组要求完成目标工程」的结论。
+
+## 1. 身份
+
+| 项 | 值 |
+|---|---|
+| 迁移日期 | 2026-09-20 |
+| 来源仓库 | `/Users/waitforpro/source/ai-website-cloner-baseline` |
+| 来源提交（只读核对） | `e36e4021058e5ec155d38d3652a90ce066b1a9df` |
+| 来源工作区差异 | 仅 `?? docs/audits/2026-09-20-...-handoff-audit.md`，源码无未提交改动 |
+| 本项目起始 HEAD | `62682d1b2643e8a18031212c09be3b2498e8f9f9` |
+| 本项目结束 HEAD | `62682d1b2643e8a18031212c09be3b2498e8f9f9`（**未提交**） |
+| 运行环境 | Node v24.18.0，macOS 26.4 arm64 |
+| 生成器自身依赖 | **无第三方依赖**。依赖只出现在它**生成的工程**里（next/react/react-dom/mysql2 + typescript 等 devDeps）。 |
+
+### 待审文件清单（未提交）
+
+```text
+.gitignore                                （修改：见 §6 G-1）
+package.json
+examples/fixture-architecture.json
+src/cli.mjs
+src/architecture.mjs
+src/generate-run.mjs
+src/delivery.mjs
+src/input/spec-package.mjs
+src/adapters/nextjs-mysql/emit-route.mjs
+src/adapters/nextjs-mysql/scaffold.mjs
+src/validation/verify.mjs
+src/lib/package-shell.mjs
+src/lib/redact.mjs
+tests/unit.test.mjs
+tests/fixtures/spec-package/**           （一个完整的 Spec 包夹具，31 个文件）
+```
+
+文件哈希见汇总报告 §2。
+
+## 2. README 任务逐项状态
+
+| 编号 | 任务 | 状态 | 依据 / 原因 |
+|---|---|---|---|
+| G1 | 架构输入与 Spec 读取 | **完成** | `src/architecture.mjs` 校验 `$schema`、必填项，并在技术栈没有对应**已实现**适配器时**显式拒绝**（有测试覆盖 java/spring-boot 与 postgres/pg 两种拒绝）。绝不回退 Next.js。`src/input/spec-package.mjs` 校验 `contract_version`、`package_type`、`files[]` 的存在性/字节数/sha256。 |
+| G2 | 适配器边界和目标骨架 | **完成（仅一个适配器）** | 读 Spec / 产出文件 / 验证 三层与具体框架解耦：`ADAPTERS` 是**事实清单**，`node src/cli.mjs adapters` 只列出已实现的那一个。骨架只在架构输入匹配时生成。 |
+| G3 | 前端 | **未完成** | **本适配器不生成前端。** 旧项目的前端产出主要是 clone Skill 的 Agent 流程，不是可复用脚本，本轮未迁移。架构输入声明了前端时，会产生 **blocking** 缺口 `G3-frontend-not-implemented` 并在 `implementation-map.json` 写明未生成及原因 —— 不生成空壳冒充完成。 |
+| G4 | 后端 | **完成（在已实现适配器范围内）** | 从 API/数据库契约生成路由、参数绑定、结果组装与错误行为，实测可跑。缺必需契约的操作**显式拒绝生成**（接口在工程里根本不存在，调用方拿到 404，而不是默认值/假数据）。认证集成本轮未实现（见 G-3）。 |
+| G5 | 集成与验证 | **部分完成** | 已完成：真实 `npm install` → `tsc --noEmit` → `next build` → 起真服务 → 按验收用例打真请求 → **活性检查（改测试库数据 → 响应跟着变 → 撤销后恢复）**。生成后端对同一请求的响应与遗留目标**字节级一致**。**未完成**：前端→后端的联通验证（因为不生成前端）。 |
+| G6 | 交付与可替换性 | **部分完成** | 已完成：`DELIVERY.md`（依赖/配置/启动/实测结果/拒绝清单/偏差）、`implementation-map.json`、`validation/results.json`；Spec 包换路径后仍可生成（有测试）；不依赖旧源码/兄弟仓库即可运行（有测试）。**未完成**：第二种技术栈 —— 按 README「只在项目组明确要求时开发」，本轮没有该要求。 |
+
+## 3. 来源 → 新位置映射
+
+| 旧文件 / 函数 | 新位置 | 处理方式 | 理由 |
+|---|---|---|---|
+| `scripts/generate-backend-from-spec.mjs` 的 `replaceNamedSqlParameters` | `src/adapters/nextjs-mysql/emit-route.mjs` | **原样迁移** | 引号/转义感知的 `:name` 替换；字符串字面量里的冒号不会被当成参数（有测试）。 |
+| 同上 的 `applyRequestTransform` / `requestExpression` / `readColumn` | 同上 | **原样迁移** | `like_contains` / `epoch_ms_to_mysql_datetime` / `mysql_datetime_to_epoch_ms` 的实现逐字保留；补上了 `like_prefix` / `like_suffix`（分析器会产出这两个 transform）。 |
+| 同上 的 `renderStatement` LIMIT/OFFSET 处理 | 同上 | **原样迁移语义** | LIMIT/OFFSET 必须绑定**预先算好的数字**（`offset`/`pageSize`），不能把原始查询串交给 mysql2 —— 否则会被当成带引号的字符串而被 MySQL 拒绝。这是旧代码注释里记录的真实缺陷，保留为实现约束。 |
+| 同上 的 `responsePlan` / `emitOperationBody` / `emitRouteFile` | 同上 | **重写，保留语义** | 适配本项目的 Spec 形状（`placeholder` 而不是 `generator_parameter`）。保留：`data.list` / `data` 两种组装形态、`total` 来自 COUNT 语句、多操作同路由按 query 参数分派。 |
+| 同上 的 `SUPPORTED_TRANSFORMS` 白名单 | `refusalReasons()` | **迁移并强化** | 未知 transform、未实现的参数来源、未消解的歧义、Spec 标记的绑定不完整 —— 任一成立即**拒绝生成该操作**，不产出兜底代码（有测试）。 |
+| 同上 的 `pool()` / 环境变量装配 | `src/adapters/nextjs-mysql/scaffold.mjs` 的 `dbModule()` | **适配** | 连接参数只从环境变量读取；生成代码与交付包里都不含凭据。`.env.local` 在验证后被删除，且从不登记进 `manifest.files`。 |
+| 旧仓库的 `src/`、`public/`、`components.json`、Next/TS/PostCSS/ESLint 配置与 package 文件 | `src/adapters/nextjs-mysql/scaffold.mjs` | **只取后端所需部分** | 只保留跑 Route Handlers 需要的 `package.json` / `tsconfig` / `next.config` / `next-env.d.ts`。shadcn/Tailwind 前端骨架**未迁移**（本适配器不生成前端）。 |
+| `scripts/verify-generated-backend-with-server.mjs` | `src/validation/verify.mjs` 的 `verifyAgainstDatabase` | **重写，保留语义** | 起真服务、打真请求、比对真响应。 |
+| `scripts/check-no-hardcoded-db-rows.mjs` | 同上 的活性检查 | **迁移核心断言** | 「改数据库里的行 → 响应必须跟着变 → 撤销后恢复」。这是区分真查库与硬编码/假数据的唯一有效判据；HTTP 200 或 build 通过都不算。 |
+| `scripts/assert-generated-backend-no-api-proxy.mjs` | 同上 的 `assertNoApiProxy` | **重写，保留语义** | 静态扫描生成工程，禁止 `rewrites()` / 代理中间件把请求转回原站冒充独立后端（有测试）。 |
+| `scripts/record-build-manifest.mjs`、`scan-linked-assets.mjs` | `implementation-map.json` | **重写** | 记录实际生成文件/接口与输入 Spec 的对应关系；不依赖旧源码目录。 |
+| `scripts/generate-api-client-headers.mjs`、`generate-api-proxy-config.mjs` | — | **暂不迁移** | 前者属前端；后者是代理配置 —— README G4 明确禁止用透明代理替代承诺的独立后端，本轮不生成任何代理配置。 |
+| `scripts/check-runtime-page-parity.mjs`、`runtime-data-binding.mjs`、`check-no-render-error.mjs`、`check-screenshot-not-faded.mjs`、`check-deliverable-behavior.mjs` | — | **暂不迁移** | 全部是**页面级**运行时检查。本轮不生成前端，没有页面可检查。 |
+| `scripts/seal-project-evidence.mjs`、`validate-spec-assets.mjs` | — | **不迁移** | 前者是旧 Run 封存；后者会写回输入 Spec 的 readiness —— 本项目**不回写输入**。 |
+| `scripts/generate-backend-from-spec.mjs` 的框架 session/actor 绑定、软删除、XLSX 序列化、placeholder 豁免路由 | — | **暂不迁移** | 本项目的 Spec 里没有对应的证据来源（框架画像是可选输入，本轮夹具未配置）。宁可不实现也不假装支持 —— 遇到这些 transform 会走拒绝路径。 |
+
+## 4. 原 import 依赖如何解除
+
+- **不 import 旧仓库、不 import 兄弟仓库**（有 grep 测试）。`src/lib/*` 是三仓库的**兼容副本**，
+  不是共享源码依赖，没有软链接。
+- **不回写输入 Spec**：`seal()` 只写本包目录。有测试对 Spec 包目录逐文件哈希做前后比对。
+- **不重新分析、不补采**：生成器不 import 任何分析模块，也不访问网络；
+  Spec 里缺什么就拒绝什么。
+- **不依赖旧 Run 目录**：没有 `run-manifest.json`、没有 `phase2_status`、没有 `generator_ready` 回写。
+- **不遍历生产历史 Run**：旧 `check-assembler-regression.mjs` 会遍历 `output/` 下所有历史 Run，
+  本项目不这么做 —— 回归夹具是一个**自带的、路径可搬移的** Spec 包副本。
+
+## 5. 实际运行记录
+
+### 架构输入（本地夹具）
+
+`examples/fixture-architecture.json`：Next.js Route Handlers + mysql2，无前端要求，
+`decided_by` 明确写着「本地夹具……不代表任何项目组的最终架构选型」。
+
+### 生成 + 真实验证
+
+```text
+$ node src/cli.mjs generate --spec ../spec-analyzer/output/chain \
+    --architecture examples/fixture-architecture.json --out output/chain \
+    --verify --verify-port 3998 \
+    --db-host 127.0.0.1 --db-port 33061 --db-user root --db-password '' --db-name baseline_fixture \
+    --liveness-mutate "mysql ... -e \"UPDATE cms_article SET title='LIVENESS_PROBE' WHERE id=22\"" \
+    --liveness-undo   "mysql ... -e \"UPDATE cms_article SET title='夹具文章 22' WHERE id=22\""
+{
+  "ok": true,
+  "package_root": "/Users/waitforpro/source/baseline/code-generator/output/chain",
+  "package_id": "code-db-asset-20260920T011749Z",
+  "status": "complete",
+  "implemented": 1,
+  "refused": 1,
+  "gaps": 3,
+  "blocking_gaps": [],
+  "validation": { "build_exit_code": 0, "requests": 1, "liveness": true }
+}
+```
+
+`validation/results.json` 里的实际命令与退出码：
+
+| 检查 | 命令 | 退出码 | 耗时 |
+|---|---|---:|---:|
+| 依赖安装 | `npm install --no-audit --no-fund` | **0** | 3149ms |
+| 类型检查 | `npm run typecheck`（`tsc --noEmit`） | **0** | 901ms |
+| 生产构建 | `npm run build`（`next build`） | **0** | 3242ms |
+| 反向代理静态检查 | `assertNoApiProxy` | **passed**（0 处发现） | — |
+
+真实请求（生成后端跑在 3998，遗留目标跑在 8971）：
+
+```text
+GET http://127.0.0.1:3998/api/article/page?pageNo=1&pageSize=5&status=0 → 200
+{"code":0,"msg":"","data":{"total":15,"list":[{"id":22,...},{"id":21,...},{"id":19,...},{"id":18,...},{"id":16,...}]}}
+```
+
+与遗留目标同一请求的响应做 `JSON.stringify` 全等比较：
+
+```text
+identical: true
+```
+
+活性检查：
+
+```text
+probe_case_id          : api-get-api-article-page-shape-eb649526e8b8
+changed_after_mutation : true
+restored_after_undo    : true
+结论                   : 改动测试库的数据后响应随之变化，证明响应来自实际查询，不是硬编码或假数据。
+```
+
+### 生成的路由（节选，`project/src/app/api/article/page/route.ts`）
+
+```ts
+const pageSize = Number(url.searchParams.get("pageSize") ?? 0);
+const page = Number(url.searchParams.get("pageNo") ?? 1);
+if (!Number.isInteger(pageSize) || pageSize < 0 || !Number.isInteger(page)) {
+  return Response.json({ error: "invalid pagination parameters" }, { status: 400 });
+}
+const offset = (page - 1) * pageSize;          // page_base=1 来自 Spec 的实际观察证明
+const rows0 = await runQuery(
+  "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+  [url.searchParams.get("status"), pageSize, offset],
+  "GET /api/article/page (get-api-article-page-shape-eb649526e8b8)",
+);
+```
+
+### 拒绝路径（实测）
+
+```text
+implementation-map.json → refused:
+[{
+  "operation_id": "get-api-article-page-shape-09c5cb06b1f1",
+  "reasons": ["Spec 的 readiness.operations_must_be_refused 列出了该操作；缺 pagination_page_base"]
+}]
+```
+
+该操作在生成工程里**没有任何代码**。它与另一个已实现操作共用 `GET /api/article/page`，
+但只有被实现的那一个进了路由文件。
+
+```text
+$ node src/cli.mjs generate --spec <包> --architecture <java/spring-boot 的架构输入> --out /tmp/x
+FAIL: architecture input: no implemented adapter for typescript/spring-boot/rest + mysql/mysql2.
+Implemented adapters: nextjs-route-handlers+mysql. 拒绝生成 —— 不会回退到其他技术栈。
+（退出码 1）
+```
+
+### 一次被验证抓到的真实缺陷
+
+第一次带 `--verify` 运行时 `tsc --noEmit` 退出码 2：
+
+```text
+src/lib/db.ts(37,33): error TS2769: No overload matches this call.
+  Argument of type 'unknown[]' is not assignable to parameter of type 'ExecuteValues | undefined'.
+```
+
+原因是 `dbModule()` 把绑定值声明成了 `unknown[]`。已修为显式的 `BindValue` 联合类型。
+这条记录保留在这里，是因为它说明**验证是真的在跑**，不是走过场。
+
+## 6. 实际测试结果（原始输出）
+
+```text
+$ npm test
+> node --test tests/*.test.mjs
+
+✔ SQL 占位符替换是引号感知的：字符串里的 :name 不是参数 (0.615333ms)
+✔ 路由文件路径由 path_template 推导 (0.052583ms)
+✔ 拒绝生成：绑定不完整、未知 transform、未消解歧义都必须拒绝 (0.1305ms)
+✔ 拒绝生成的操作不会产出任何兜底代码 (0.134291ms)
+✔ LIMIT/OFFSET 绑定预先算好的数字，且 page_base 来自 Spec 而不是生成器 (0.211333ms)
+✔ datetime → epoch 的响应侧 transform 生成真实转换代码 (0.068042ms)
+✔ 架构输入：$schema、必填项、不支持的技术栈都显式拒绝，不回退默认栈 (1.116041ms)
+✔ 反向代理静态检查能抓到 rewrites (0.404584ms)
+✔ 生成：遵从 Spec 的 readiness；被要求拒绝的操作不生成 (26.913625ms)
+✔ 输入只读：生成不会写入 Spec 包 (83.343417ms)
+✔ Spec 包移到新路径后仍可生成（包内引用是包根相对的） (57.153542ms)
+✔ 物理隔离：src/ 不 import 旧仓库或兄弟仓库 (4.559209ms)
+✔ CLI：adapters 只列实现了的适配器；未知命令非零退出 (46.463209ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 253.92425
+（退出码 0）
+```
+
+## 7. 缺口、支持范围与安全边界
+
+### 剩余缺口
+
+| 编号 | 缺什么 | 影响 | 负责方 |
+|---|---|---|---|
+| G-1 | `.gitignore` 的 `input/` 把源码目录 `src/input/` 一起忽略了 | `src/input/spec-package.mjs` 曾无法提交。本轮已修复（锚定为 `/input/`） | 已修复 |
+| G-2 | **前端生成未实现** | 交付物只有后端；前端→后端联通验证无法在本包内完成 | code-generator 下一轮 |
+| G-3 | 认证集成未实现 | 需要鉴权的接口没有对应生成能力；Spec 里也没有鉴权契约证据 | spec-analyzer（需要鉴权契约）+ code-generator |
+| G-4 | 写操作（INSERT/UPDATE/DELETE）生成未实测 | 夹具只覆盖读操作 | collector（授权写采集）→ spec-analyzer → code-generator |
+| G-5 | 只有一个适配器 | 项目组若选择其他技术栈，当前会被显式拒绝（这是设计，不是缺陷），但意味着还没有能力 | 待项目组确定架构后 |
+| G-6 | 二进制 / xlsx 响应未实现 | 对应操作会走拒绝路径 | spec-analyzer + code-generator |
+| G-7 | **未在项目组确认的最终架构上验收** | 本轮所有验证都在本地夹具架构上完成 | 人类操作者 / 项目组 |
+
+### 适配器支持范围（不要夸大）
+
+`node src/cli.mjs adapters` 的输出就是完整的支持清单，当前只有一条：
+`nextjs-route-handlers+mysql`，且 `frontend_supported: false`。
+**没有 Java/.NET/Spring/其他数据库的生成能力**，这些架构输入会被显式拒绝。
+
+### 安全 / 副作用边界
+
+- 只写 `--out` 指定的代码包目录。输入 Spec 包只读，**不回写 readiness**（有测试）。
+- 验证只连接命令行/环境变量显式指定的数据库；活性检查做一次可逆改动并立即撤销，
+  必须在**授权测试库**上运行，默认不碰生产。
+- `.env.local` 在验证结束后删除，且从不登记进 `manifest.files`；
+  生成工程自带 `.gitignore` 排除 `node_modules/`、`.next/`、`.env.local`。
+- 生成工程**不含反向代理**：每个接口都必须自己查库才能回答（有静态检查 + 活性检查两道）。
+
+---
+
+# 第二轮：审计修复与能力补齐（2026-09-20）
+
+> 第一轮内容原样保留在上方。本节只记录本轮实际工作。
+> 输入：`baseline/docs/audits/2026-09-20-three-project-migration-independent-audit.md`（总判定 FAIL）。
+
+- 本轮起始 = 当前 HEAD：`9e01cc09d44e7f7ddac32522442700e83b0d006b`（用户在第一轮之后已提交若干文档/Skill 变更，本轮建立在其上，未覆盖）。
+- 本轮结束时的提交与推送情况见汇总报告。
+- **完整的逐项处理、实际验证结果、新交付包身份与未完成项，见汇总报告的「本轮修复报告」章节：**
+  `/Users/waitforpro/source/baseline/docs/three-project-migration-report.md`
+- 本轮原始测试输出：`/Users/waitforpro/source/baseline/docs/evidence/2026-09-20-fix-round/tests-code-generator.txt`
+
+## 本仓库本轮要点
+
+| 审计项 / 任务 | 处理 | 实际验证 |
+|---|---|---|
+| F-1 拒绝形态仍执行 SQL | `emit-route.mjs` 新增请求形态守卫：参数名集合必须与某个已观察形态**完全相等**，否则在任何 `runQuery` 之前返回 501 并带确切理由 | 单元测试断言守卫位置早于第一条 runQuery；`--verify` 内置负向断言，实测被拒绝形态与从未观察形态均得到 501 且响应无 data |
+| F-2 失败不传播 | `verify.mjs` 每项产出 verdict + `summarizeValidation`；CLI 把 failed 转阻断缺口与非零退出；验收用例真的断言 HTTP 状态与响应形状 | 五种故障注入全部得到 failed；封包级注入得到 `status: blocked`；**本轮真实触发过一次**（活性探针错选写用例），退出码 2 |
+| F-3 异常不撤销 | mutation 执行后撤销进入 `finally`；`.env.local` 删除移入 CLI `finally` | 读链活性检查全过程 passed（变化→撤销→恢复）；`.env.local` 验证后确认不存在 |
+| F-6 清单与实物不一致 | `package-shell.mjs` 新增 `refreshRegisteredFiles()`，封包前按磁盘实物重新核验并刷新 | 实测刷新条目正是审计点名的 `project/next-env.d.ts`；封包后 15/15 一致 |
+| G3 前端生成 | 新增 `emit-page.mjs`：结构来自**实测矩形包含关系**，样式只写实测计算样式，文案按证据决定数据渲染或逐字渲染，交互只接已观察行为，未证明的列显式留空 | 真浏览器验证：渲染 5 行 = 接口 5 行，首行字段值逐字相等，5 个显式空单元格，无控制台报错 |
+| G4 写操作生成 | 支持 POST/写语句与 `insert_generated_key`（需佐证）；`runWrite` 返回真实 insertId | 实测 POST 路由真实执行 INSERT，返回真实新建主键（28，不是样本里的 26） |
+| 前端验证自动化 | 新增 playwright 为本仓库 devDependency；`verifyFrontendRender` 在真浏览器里断言 | 第一版只看 SSR HTML 的检查被自己证伪（客户端取数的行根本不在 HTML 里），已改为真浏览器 DOM 检查 |
+
+**本仓库未完成**：像素级视觉比对未自动化；F-3 异常路径未做成注入用例；
+只有一个适配器（其他栈显式拒绝）；与统一 `clone-website` Skill 的联调未做。

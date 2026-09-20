@@ -1,5 +1,13 @@
 # code-generator：第三阶段目标代码生产迁移与开发
 
+## 一个指令完成全链任务
+
+在已安装 Skill 的 Agent 中输入：`$clone-website <目标网站 URL>`。由同一个 `clone-website` Skill 依次调用 collector → spec-analyzer → code-generator，自动准备已有信息能够确定的输入并传递产物；仅对缺失的业务范围、访问授权或项目组架构等必要信息提问。
+
+统一入口定义见 [clone-website Skill](skills/clone-website/SKILL.md)（该相对链接适用于三个仓库并列的 Baseline 工作区）。Skill 源文件统一维护在 code-generator 仓库，安装到宿主 Skill 目录后使用；本应用单独运行不依赖 Skill 或兄弟源码。下文 CLI 命令仍是本应用的独立入口，也是 Skill 调用的内部接口。
+
+验收分母是客户确认的核心业务功能清单；系统管理、登录、权限、角色、菜单、系统日志不计入该范围，必要运行依赖仍须处理。界面不要求 100% 高保真。Skill 不自动切换模型，不改变角色权限，也不将文件生成成功视为业务验收通过。实际支持范围及缺口以当前候选和本次验证为准。
+
 ## 角色、输入输出与执行入口
 
 | 工作 | 默认模型 |

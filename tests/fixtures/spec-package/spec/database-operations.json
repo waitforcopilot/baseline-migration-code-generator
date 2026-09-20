@@ -1,0 +1,554 @@
+{
+  "$schema": "baseline/spec/database-operations/v1",
+  "spec_version": "1.0",
+  "transform_catalog": {
+    "identity": "按列值原样返回。",
+    "snake_case_to_camel_case": "列名 snake_case → 响应键 camelCase；值本身不变。",
+    "mysql_datetime_to_epoch_ms": "DDL 声明为 datetime/timestamp 且样本在该路径为 number 时，转为毫秒时间戳。",
+    "page_offset": "offset = (page - page_base) * pageSize；page_base 必须由多页实际观察证明。",
+    "like_contains": "请求参数被包成 %value% 后参与 LIKE。",
+    "like_prefix": "请求参数被包成 value% 后参与 LIKE。",
+    "like_suffix": "请求参数被包成 %value 后参与 LIKE。",
+    "epoch_ms_to_mysql_datetime": "请求侧毫秒时间戳转为 MySQL datetime 字面量（含推导出的 UTC 偏移）。"
+  },
+  "correlation_basis": {
+    "sql_window_ref": "evidence/database/sql/window-1.raw.txt",
+    "statement_rows": 12,
+    "unparsed_log_lines": 0,
+    "clock_offset": {
+      "offset_ms": -28800000,
+      "evidence_level": "DERIVED",
+      "reason": "由 12 条语句与 6 条请求的真实时间区间推导；该偏移下 12/12 条语句恰好落入唯一一条请求区间；2 个等价候选（跨度 1ms）下有 12/12 条语句的归因完全一致，其余按不稳定处理、不归因。选用的偏移让每条语句距区间边界至少 0ms。",
+      "candidates": [
+        -28800000,
+        -28799999
+      ],
+      "covered": 12,
+      "statements": 12,
+      "stable_statements": 12,
+      "statement_stability": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "min_slack_ms": 0
+    },
+    "unattributed_statements": []
+  },
+  "operations": [
+    {
+      "operation_id": "get-api-article-page-shape-09c5cb06b1f1",
+      "api_operation_ref": "spec/api-operations.json#get-api-article-page-shape-09c5cb06b1f1",
+      "mode": "read",
+      "correlation": {
+        "statement_count": 2,
+        "observed_statement_rows": 6,
+        "attribution_bases": [
+          "time_bracket_and_parameter_evidence",
+          "time_bracket_only"
+        ]
+      },
+      "allowed_tables": [
+        "cms_article"
+      ],
+      "parameter_style": "named_colon",
+      "parameter_bindings": [
+        {
+          "source": "query",
+          "source_path": "pageNo",
+          "value": null,
+          "placeholder": "query_pageNo_offset",
+          "transform": "page_offset",
+          "transform_args": {
+            "page_parameter": "query_pageNo",
+            "page_size_parameter": "query_pageSize",
+            "depends_on": [
+              "query_pageNo",
+              "query_pageSize"
+            ],
+            "page_base": 1
+          },
+          "observed_offset_literal": 0,
+          "binding_source": "offline_multi_page_observation",
+          "statement_order": 0
+        },
+        {
+          "source": "query",
+          "source_path": "pageSize",
+          "value": "5",
+          "placeholder": "query_pageSize",
+          "binding_source": "offline_multi_page_observation",
+          "statement_order": 0
+        }
+      ],
+      "ambiguous_parameter_bindings": [],
+      "statements": [
+        {
+          "order": 0,
+          "observed_sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 0",
+          "parameterized_sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT :query_pageSize OFFSET :query_pageNo_offset",
+          "command_type": "Query",
+          "tables": [
+            "cms_article"
+          ],
+          "observed_count": 3,
+          "observed_event_times": [
+            "2026-09-20 13:13:31.551679",
+            "2026-09-20 13:13:35.400163",
+            "2026-09-20 13:13:36.016547"
+          ],
+          "attribution": {
+            "basis": "time_bracket_and_parameter_evidence",
+            "bound_literals": 1,
+            "evidence_level": "OBSERVED",
+            "note": "SQL 落在该请求的时间区间内，且其字面量可被该请求参数解释。"
+          }
+        },
+        {
+          "order": 1,
+          "observed_sql": "SELECT COUNT(*) AS total FROM cms_article",
+          "parameterized_sql": "SELECT COUNT(*) AS total FROM cms_article",
+          "command_type": "Query",
+          "tables": [
+            "cms_article"
+          ],
+          "observed_count": 3,
+          "observed_event_times": [
+            "2026-09-20 13:13:31.552704",
+            "2026-09-20 13:13:35.400753",
+            "2026-09-20 13:13:36.016996"
+          ],
+          "attribution": {
+            "basis": "time_bracket_only",
+            "bound_literals": 0,
+            "evidence_level": "DERIVED",
+            "note": "SQL 落在该请求的时间区间内，但没有任何字面量可绑定到请求参数（例如无条件统计）。"
+          }
+        }
+      ],
+      "pagination": {
+        "parameters": [
+          {
+            "source": "query",
+            "source_path": "pageNo",
+            "behavior": "pagination_page"
+          },
+          {
+            "source": "query",
+            "source_path": "pageSize",
+            "behavior": "pagination_size"
+          }
+        ],
+        "page_base": 1,
+        "page_base_evidence_level": "OBSERVED",
+        "page_base_basis": "3 次观察（page=1, 2）全部满足 offset = (page - 1) * pageSize。",
+        "observations": [
+          {
+            "capture_index": 0,
+            "page": 1,
+            "page_size": 5,
+            "observed_offset": 0,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 0"
+          },
+          {
+            "capture_index": 1,
+            "page": 2,
+            "page_size": 5,
+            "observed_offset": 5,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 5"
+          },
+          {
+            "capture_index": 2,
+            "page": 1,
+            "page_size": 5,
+            "observed_offset": 0,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 0"
+          }
+        ],
+        "total_source": {
+          "statement_order": 1,
+          "response_json_path": "data.total",
+          "evidence_level": "DERIVED"
+        }
+      },
+      "response_envelope": {
+        "data_path": "data.list",
+        "pagination_path": "data",
+        "evidence_level": "DERIVED",
+        "constants": {
+          "code": 0,
+          "msg": ""
+        },
+        "constants_evidence": {
+          "evidence_level": "OBSERVED",
+          "sample_count": 1,
+          "note": "取自本次选中的成功响应样本原文；只有一个样本时不能断言该值恒定。"
+        }
+      },
+      "response_mappings": [
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "id",
+          "source_alias": null,
+          "target_json_path": "data.list[].id",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "title",
+          "source_alias": null,
+          "target_json_path": "data.list[].title",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "author",
+          "source_alias": null,
+          "target_json_path": "data.list[].author",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "status",
+          "source_alias": null,
+          "target_json_path": "data.list[].status",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "view_count",
+          "source_alias": null,
+          "target_json_path": "data.list[].viewCount",
+          "transform": "snake_case_to_camel_case",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "create_time",
+          "source_alias": null,
+          "target_json_path": "data.list[].createTime",
+          "transform": "snake_case_to_camel_case",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 1,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "COUNT(*)",
+          "source_alias": "total",
+          "target_json_path": "data.total",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        }
+      ],
+      "response_derived_mappings": [],
+      "ambiguous_response_mappings": [],
+      "result_assembly": {
+        "root_statement_order": 0,
+        "root_target_json_path": "data.list",
+        "evidence_level": "DERIVED",
+        "reason": "语句 #0 的列映射落在 data.list 下。",
+        "relations": []
+      },
+      "unmapped_response_paths": [],
+      "completeness": {
+        "binding_complete": true,
+        "missing_fields": []
+      }
+    },
+    {
+      "operation_id": "get-api-article-page-shape-eb649526e8b8",
+      "api_operation_ref": "spec/api-operations.json#get-api-article-page-shape-eb649526e8b8",
+      "mode": "read",
+      "correlation": {
+        "statement_count": 2,
+        "observed_statement_rows": 6,
+        "attribution_bases": [
+          "time_bracket_and_parameter_evidence"
+        ]
+      },
+      "allowed_tables": [
+        "cms_article"
+      ],
+      "parameter_style": "named_colon",
+      "parameter_bindings": [
+        {
+          "source": "query",
+          "source_path": "status",
+          "value": "0",
+          "placeholder": "query_status",
+          "statement_order": 0
+        },
+        {
+          "source": "query",
+          "source_path": "pageNo",
+          "value": null,
+          "placeholder": "query_pageNo_offset",
+          "transform": "page_offset",
+          "transform_args": {
+            "page_parameter": "query_pageNo",
+            "page_size_parameter": "query_pageSize",
+            "depends_on": [
+              "query_pageNo",
+              "query_pageSize"
+            ],
+            "page_base": 1
+          },
+          "observed_offset_literal": 0,
+          "binding_source": "offline_multi_page_observation",
+          "statement_order": 0
+        },
+        {
+          "source": "query",
+          "source_path": "pageSize",
+          "value": "5",
+          "placeholder": "query_pageSize",
+          "binding_source": "offline_multi_page_observation",
+          "statement_order": 0
+        },
+        {
+          "source": "query",
+          "source_path": "status",
+          "value": "0",
+          "placeholder": "query_status",
+          "statement_order": 1
+        }
+      ],
+      "ambiguous_parameter_bindings": [],
+      "statements": [
+        {
+          "order": 0,
+          "observed_sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 0",
+          "parameterized_sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = :query_status ORDER BY id DESC LIMIT :query_pageSize OFFSET :query_pageNo_offset",
+          "command_type": "Query",
+          "tables": [
+            "cms_article"
+          ],
+          "observed_count": 3,
+          "observed_event_times": [
+            "2026-09-20 13:13:36.966669",
+            "2026-09-20 13:13:37.582982",
+            "2026-09-20 13:13:38.199769"
+          ],
+          "attribution": {
+            "basis": "time_bracket_and_parameter_evidence",
+            "bound_literals": 2,
+            "evidence_level": "OBSERVED",
+            "note": "SQL 落在该请求的时间区间内，且其字面量可被该请求参数解释。"
+          }
+        },
+        {
+          "order": 1,
+          "observed_sql": "SELECT COUNT(*) AS total FROM cms_article WHERE status = 0",
+          "parameterized_sql": "SELECT COUNT(*) AS total FROM cms_article WHERE status = :query_status",
+          "command_type": "Query",
+          "tables": [
+            "cms_article"
+          ],
+          "observed_count": 3,
+          "observed_event_times": [
+            "2026-09-20 13:13:36.967204",
+            "2026-09-20 13:13:37.583499",
+            "2026-09-20 13:13:38.200138"
+          ],
+          "attribution": {
+            "basis": "time_bracket_and_parameter_evidence",
+            "bound_literals": 1,
+            "evidence_level": "OBSERVED",
+            "note": "SQL 落在该请求的时间区间内，且其字面量可被该请求参数解释。"
+          }
+        }
+      ],
+      "pagination": {
+        "parameters": [
+          {
+            "source": "query",
+            "source_path": "pageNo",
+            "behavior": "pagination_page"
+          },
+          {
+            "source": "query",
+            "source_path": "pageSize",
+            "behavior": "pagination_size"
+          }
+        ],
+        "page_base": 1,
+        "page_base_evidence_level": "OBSERVED",
+        "page_base_basis": "3 次观察（page=1, 2）全部满足 offset = (page - 1) * pageSize。",
+        "observations": [
+          {
+            "capture_index": 3,
+            "page": 1,
+            "page_size": 5,
+            "observed_offset": 0,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 0"
+          },
+          {
+            "capture_index": 4,
+            "page": 2,
+            "page_size": 5,
+            "observed_offset": 5,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 5"
+          },
+          {
+            "capture_index": 5,
+            "page": 2,
+            "page_size": 5,
+            "observed_offset": 5,
+            "observed_limit": 5,
+            "sql": "SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 5"
+          }
+        ],
+        "total_source": {
+          "statement_order": 1,
+          "response_json_path": "data.total",
+          "evidence_level": "DERIVED"
+        }
+      },
+      "response_envelope": {
+        "data_path": "data.list",
+        "pagination_path": "data",
+        "evidence_level": "DERIVED",
+        "constants": {
+          "code": 0,
+          "msg": ""
+        },
+        "constants_evidence": {
+          "evidence_level": "OBSERVED",
+          "sample_count": 1,
+          "note": "取自本次选中的成功响应样本原文；只有一个样本时不能断言该值恒定。"
+        }
+      },
+      "response_mappings": [
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "id",
+          "source_alias": null,
+          "target_json_path": "data.list[].id",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "title",
+          "source_alias": null,
+          "target_json_path": "data.list[].title",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "author",
+          "source_alias": null,
+          "target_json_path": "data.list[].author",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "status",
+          "source_alias": null,
+          "target_json_path": "data.list[].status",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "view_count",
+          "source_alias": null,
+          "target_json_path": "data.list[].viewCount",
+          "transform": "snake_case_to_camel_case",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 0,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "create_time",
+          "source_alias": null,
+          "target_json_path": "data.list[].createTime",
+          "transform": "snake_case_to_camel_case",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        },
+        {
+          "statement_order": 1,
+          "source_table": "cms_article",
+          "source_table_alias": null,
+          "source_column": "COUNT(*)",
+          "source_alias": "total",
+          "target_json_path": "data.total",
+          "transform": "identity",
+          "evidence_ref": "evidence/network/captures.json",
+          "evidence_level": "DERIVED"
+        }
+      ],
+      "response_derived_mappings": [],
+      "ambiguous_response_mappings": [],
+      "result_assembly": {
+        "root_statement_order": 0,
+        "root_target_json_path": "data.list",
+        "evidence_level": "DERIVED",
+        "reason": "语句 #0 的列映射落在 data.list 下。",
+        "relations": []
+      },
+      "unmapped_response_paths": [],
+      "completeness": {
+        "binding_complete": true,
+        "missing_fields": []
+      }
+    }
+  ]
+}

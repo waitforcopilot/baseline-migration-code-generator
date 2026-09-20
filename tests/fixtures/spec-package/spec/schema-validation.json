@@ -1,0 +1,28 @@
+{
+  "results": [
+    {
+      "document": "spec/api-operations.json",
+      "schema": "schemas/api-operations.schema.json",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "document": "spec/database-schema.json",
+      "schema": "schemas/database-schema.schema.json",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "document": "spec/database-operations.json",
+      "schema": "schemas/database-operations.schema.json",
+      "valid": true,
+      "errors": []
+    },
+    {
+      "document": "spec/spec-manifest.json",
+      "schema": "schemas/spec-manifest.schema.json",
+      "valid": true,
+      "errors": []
+    }
+  ]
+}

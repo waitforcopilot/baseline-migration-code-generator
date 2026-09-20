@@ -1,0 +1,294 @@
+{
+  "$schema": "baseline/spec/acceptance-cases/v1",
+  "spec_version": "1.0",
+  "cases": [
+    {
+      "case_id": "api-get-api-article-page-shape-09c5cb06b1f1",
+      "kind": "api_operation",
+      "preconditions": [
+        "测试数据库中存在表 cms_article 并有可查询数据"
+      ],
+      "input": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8971/api/article/page?pageNo=1&pageSize=5",
+        "headers": [
+          {
+            "name": "tenant-id",
+            "value": "1"
+          }
+        ],
+        "body": null
+      },
+      "expected": {
+        "kind": "response_shape_and_sample",
+        "status": 200,
+        "sample_ref": "evidence/api-samples/get-api-article-page-shape-09c5cb06b1f1.sample.json"
+      },
+      "evidence_refs": [
+        "evidence/network/captures.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "api-get-api-article-page-shape-eb649526e8b8",
+      "kind": "api_operation",
+      "preconditions": [
+        "测试数据库中存在表 cms_article 并有可查询数据"
+      ],
+      "input": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8971/api/article/page?pageNo=1&pageSize=5&status=0",
+        "headers": [
+          {
+            "name": "tenant-id",
+            "value": "1"
+          }
+        ],
+        "body": null
+      },
+      "expected": {
+        "kind": "response_shape_and_sample",
+        "status": 200,
+        "sample_ref": "evidence/api-samples/get-api-article-page-shape-eb649526e8b8.sample.json"
+      },
+      "evidence_refs": [
+        "evidence/network/captures.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-next-page-unfiltered",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#next",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-prev-page-unfiltered",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#prev",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-select-status-draft",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "select",
+        "target": {
+          "selector": "#status",
+          "role": null,
+          "name": null,
+          "value": "0",
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-click-search",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#search",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-click-next-page",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#next",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-click-refresh-icon",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#refresh",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 0,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-click-export-opens-dialog",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#export",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "ok",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 1,
+        "error": null
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    },
+    {
+      "case_id": "behavior-click-disabled-bulk-delete",
+      "kind": "ui_behavior",
+      "preconditions": [
+        "页面处于 http://127.0.0.1:8971/article"
+      ],
+      "input": {
+        "action": "click",
+        "target": {
+          "selector": "#locked",
+          "role": null,
+          "name": null,
+          "value": null,
+          "url": null
+        }
+      },
+      "expected": {
+        "kind": "observed_result",
+        "status": "disabled",
+        "after_url": "http://127.0.0.1:8971/article",
+        "visible_dialogs_after": 1,
+        "error": "control is disabled; no interaction was performed"
+      },
+      "evidence_refs": [
+        "evidence/ui/journey.json"
+      ],
+      "generatable": true,
+      "must_refuse_reason": null
+    }
+  ]
+}

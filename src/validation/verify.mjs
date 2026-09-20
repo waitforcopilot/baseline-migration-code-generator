@@ -1,0 +1,558 @@
+/**
+ * 生成工程的实际验证（G5）。
+ *
+ * 迁移来源（HEAD e36e4021058e5ec155d38d3652a90ce066b1a9df）：
+ *   - scripts/verify-generated-backend-with-server.mjs：起真服务、打真请求、比对真响应。
+ *   - scripts/check-no-hardcoded-db-rows.mjs 的核心断言：**改数据库里的行，响应必须跟着变** ——
+ *     这是区分"真查库"和"硬编码/假数据"的唯一有效判据，HTTP 200 或 build 通过都不算。
+ *   - scripts/assert-generated-backend-no-api-proxy.mjs：生成工程不得通过反向代理把请求
+ *     转回原站冒充独立后端。
+ * 未迁入：旧 Run 目录遍历、readiness 回写、跨阶段状态机。
+ * 许可：随旧仓库 MIT 许可一并保留。
+ *
+ * ---- 独立审计 F-2 / F-3 的修复 ----
+ * F-2：本模块过去只**记录**结果，不判成败；安装/构建失败、响应 500、活性不变、
+ *      撤销不恢复都不会变成阻断。现在每一项都产生显式 `verdict`，
+ *      并由 `summarizeValidation()` 汇总成 passed / failed / not_run，
+ *      调用方必须把 failed 传播成阻断缺口与非零退出。
+ * F-3：mutation 一旦执行成功，撤销就进入 `finally` 保护范围 —— 中间任何一步
+ *      抛错、超时都必须尝试撤销，并把撤销结果（含撤销失败）如实记录。
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+function run(command, args, options = {}) {
+  const started = Date.now();
+  const result = spawnSync(command, args, { encoding: "utf8", ...options });
+  return {
+    command: `${command} ${args.join(" ")}`,
+    exit_code: result.status,
+    signal: result.signal ?? null,
+    duration_ms: Date.now() - started,
+    verdict: result.status === 0 ? "passed" : "failed",
+    stdout_tail: (result.stdout ?? "").split("\n").slice(-40).join("\n"),
+    stderr_tail: (result.stderr ?? "").split("\n").slice(-40).join("\n"),
+  };
+}
+
+/** 静态检查：生成工程不得含反向代理/重写到外部源站。 */
+export function assertNoApiProxy(projectDir) {
+  const findings = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (name === "node_modules" || name === ".next") continue;
+      if (statSync(path).isDirectory()) {
+        walk(path);
+        continue;
+      }
+      if (!/\.(ts|tsx|js|mjs|json)$/.test(name)) continue;
+      const text = readFileSync(path, "utf8");
+      for (const pattern of [/\brewrites\s*\(/, /\bhttp-proxy\b/, /\bcreateProxyMiddleware\b/]) {
+        if (pattern.test(text)) findings.push({ file: path.slice(projectDir.length + 1), pattern: String(pattern) });
+      }
+    }
+  };
+  walk(projectDir);
+  return { passed: findings.length === 0, verdict: findings.length === 0 ? "passed" : "failed", findings };
+}
+
+export function installAndBuild({ projectDir, packageManager = "npm" }) {
+  const install = run(packageManager, ["install", "--no-audit", "--no-fund"], { cwd: projectDir, timeout: 600_000 });
+  if (install.exit_code !== 0) {
+    return { install, typecheck: null, build: null, verdict: "failed", failed_step: "install" };
+  }
+  const typecheck = run(packageManager, ["run", "typecheck"], { cwd: projectDir, timeout: 600_000 });
+  const build = run(packageManager, ["run", "build"], { cwd: projectDir, timeout: 900_000 });
+  const failedStep = typecheck.exit_code !== 0 ? "typecheck" : build.exit_code !== 0 ? "build" : null;
+  return { install, typecheck, build, verdict: failedStep === null ? "passed" : "failed", failed_step: failedStep };
+}
+
+async function waitForServer(url, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      if (response.status < 500) return true;
+    } catch {
+      // 还没起来
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+  }
+  return false;
+}
+
+/** JSON 的"形状"：只保留键结构与标量类型，不看具体值。 */
+export function jsonShape(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return value.length === 0 ? "[]" : `[${jsonShape(value[0])}]`;
+  if (typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${key}:${jsonShape(value[key])}`).join(",")}}`;
+  }
+  return typeof value;
+}
+
+/**
+ * 逐条验收用例断言（F-2）。
+ * - HTTP 状态必须等于用例里的 `expected.status`。
+ * - 响应形状必须与 Spec 携带的成功样本形状一致（不比具体值 —— 测试库数据可以不同，
+ *   但字段结构不能变）。
+ * - 用例标了 `generatable: false` 却还被请求，直接判失败：那说明生成器绕过了 readiness。
+ */
+function assertCase(testCase, record, sample) {
+  const problems = [];
+  if (record.error) {
+    problems.push(`请求失败：${record.error}`);
+    return { verdict: "failed", problems };
+  }
+  const expectedStatus = testCase.expected?.status ?? null;
+  if (expectedStatus !== null && record.status !== expectedStatus) {
+    problems.push(`HTTP 状态 ${record.status} ≠ 预期 ${expectedStatus}`);
+  }
+  if (testCase.generatable === false) {
+    problems.push("该用例在 Spec 里标记为不可生成，不应该有可用实现");
+  }
+  if (sample) {
+    const expectedShape = jsonShape(sample);
+    const actualShape = jsonShape(record.body);
+    if (expectedShape !== actualShape) {
+      problems.push(`响应形状与 Spec 样本不一致：\n    预期 ${expectedShape}\n    实际 ${actualShape}`);
+    }
+  } else if (testCase.expected?.kind !== "unproven") {
+    problems.push("用例声明有样本预期，但 Spec 包里没有可读的样本");
+  }
+  return { verdict: problems.length === 0 ? "passed" : "failed", problems };
+}
+
+/**
+ * 负向断言（F-1 的回归）：被拒绝的 / 从未观察过的请求形态必须拿到非 2xx，
+ * 并且**不能**返回业务数据。
+ */
+async function assertRefusedShapes({ base, refusedShapes }) {
+  const results = [];
+  for (const shape of refusedShapes) {
+    const url = `${base}${shape.path}${shape.query ? `?${shape.query}` : ""}`;
+    try {
+      // 守卫在任何 SQL 之前返回，所以用原方法探测是安全的：被拒绝的形态不会落库。
+      const response = await fetch(url, {
+        method: shape.method ?? "GET",
+        headers: shape.method && shape.method !== "GET" ? { "content-type": "application/json" } : undefined,
+        body: shape.method && shape.method !== "GET" ? "{}" : undefined,
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await response.text();
+      let body = null;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+      const returnedData = body !== null && Object.prototype.hasOwnProperty.call(body, "data") && body.data !== null;
+      const problems = [];
+      if (response.status >= 200 && response.status < 300) problems.push(`返回了 ${response.status}，被拒绝的形态不应该成功`);
+      if (returnedData) problems.push("响应里带了 data 字段 —— 被拒绝的形态不应该产出业务数据");
+      results.push({
+        label: shape.label,
+        url,
+        status: response.status,
+        body_head: text.slice(0, 300),
+        verdict: problems.length === 0 ? "passed" : "failed",
+        problems,
+      });
+    } catch (error) {
+      results.push({ label: shape.label, url, error: String(error?.message ?? error), verdict: "failed", problems: ["请求异常"] });
+    }
+  }
+  return results;
+}
+
+/**
+ * 前端渲染检查（G3/G5）—— 在**真浏览器**里验证。
+ *
+ * 为什么必须用浏览器：页面是客户端取数渲染的，数据行根本不在 SSR HTML 里。
+ * 只看 HTML 字符串能证明的仅有静态外壳；"表格里真的渲染出了数据库里的行"
+ * 这句话，只有把页面跑起来、等它取完数、再读 DOM 才能证明。
+ *
+ * 断言：
+ *   1. Spec 里每一条**静态外壳原文**逐字出现（重复行里的内容不在此列 ——
+ *      那是数据，生成器对未证明的部分是故意不生成的）；
+ *   2. 渲染出的数据行数 === 同一接口返回的 list 长度；
+ *   3. 每个被证明的字段，第一行渲染出的文本 === 接口返回的对应值；
+ *   4. 未证明来源的列渲染为显式空单元格（缺口必须可见，不能被悄悄抹掉）；
+ *   5. 页面没有渲染出错误块。
+ *
+ * 浏览器不可用时返回 not_run 并写明原因 —— 不伪装通过。
+ */
+async function verifyFrontendRender({ base, routePath, componentsSpec, frontend, dataEndpoint }) {
+  const url = `${base}${routePath}`;
+  let chromium;
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch (error) {
+    return {
+      url,
+      verdict: "not_run",
+      problems: [],
+      note: `playwright 不可解析，未执行前端渲染检查：${String(error?.message ?? error)}`,
+    };
+  }
+
+  let browser = null;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    return {
+      url,
+      verdict: "not_run",
+      problems: [],
+      note: `chromium 无法启动，未执行前端渲染检查：${String(error?.message ?? error)}`,
+    };
+  }
+
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const consoleErrors = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(url, { waitUntil: "networkidle" });
+    // 等数据行出现；没有行也要继续，好让断言给出真实结论而不是超时报错。
+    await page.waitForSelector("[data-row]", { timeout: 15_000 }).catch(() => {});
+
+    const rendered = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("[data-row]")];
+      return {
+        body_text: String(document.body?.innerText ?? ""),
+        row_count: rows.length,
+        first_row: rows[0]
+          ? [...rows[0].querySelectorAll("[data-field]")].map((cell) => ({
+              field: cell.getAttribute("data-field"),
+              text: String(cell.textContent ?? ""),
+            }))
+          : [],
+        unprovable_cells: document.querySelectorAll("[data-field-unprovable]").length,
+        error_text: document.querySelector("[data-error]")?.textContent ?? null,
+      };
+    });
+
+    const expected = await fetch(`${base}${dataEndpoint}`, { signal: AbortSignal.timeout(20_000) })
+      .then((response) => response.json())
+      .catch(() => null);
+    const expectedList = Array.isArray(expected?.data?.list) ? expected.data.list : null;
+
+    const problems = [];
+    if (rendered.error_text && rendered.error_text.trim()) problems.push(`页面渲染出错误块：${rendered.error_text.trim()}`);
+    for (const message of consoleErrors) problems.push(`浏览器控制台报错：${message}`);
+
+    // 1. 静态外壳原文（排除重复行内容）
+    const staticTexts = [];
+    for (const component of componentsSpec.components ?? []) {
+      if (!component.is_dom_container) continue;
+      if (component.repeating_structure?.is_repeating) {
+        // 重复区域里只有表头是静态外壳；行内容是数据。
+        continue;
+      }
+      for (const label of component.labels ?? []) {
+        if (label.data_binding?.bound) continue;
+        const text = String(label.text ?? "").trim();
+        if (text.length === 0 || text === "—") continue;
+        staticTexts.push(text);
+      }
+    }
+    const missingTexts = [...new Set(staticTexts)].filter((text) => !rendered.body_text.includes(text));
+    if (missingTexts.length > 0) {
+      problems.push(`页面上缺少 ${missingTexts.length} 条 Spec 记录的静态原文：${missingTexts.slice(0, 8).join(" / ")}`);
+    }
+
+    // 2. 行数与接口一致
+    if (expectedList === null) {
+      problems.push("取不到用于比对的接口响应，无法验证行渲染");
+    } else if (rendered.row_count !== expectedList.length) {
+      problems.push(`渲染出 ${rendered.row_count} 行，接口返回 ${expectedList.length} 行`);
+    }
+
+    // 3. 第一行每个已证明字段的值与接口一致
+    const fieldMismatches = [];
+    if (expectedList && expectedList.length > 0) {
+      for (const cell of rendered.first_row) {
+        const expectedValue = String(expectedList[0][cell.field] ?? "");
+        if (cell.text !== expectedValue) {
+          fieldMismatches.push(`${cell.field}: 页面「${cell.text}」≠ 接口「${expectedValue}」`);
+        }
+      }
+      const renderedFields = new Set(rendered.first_row.map((cell) => cell.field));
+      const boundFields = new Set();
+      for (const component of componentsSpec.components ?? []) {
+        for (const field of component.repeating_structure?.fields ?? []) boundFields.add(field.field);
+      }
+      const notRendered = [...boundFields].filter((field) => !renderedFields.has(field));
+      if (notRendered.length > 0) problems.push(`已证明的字段没有渲染出来：${notRendered.join(", ")}`);
+    }
+    if (fieldMismatches.length > 0) problems.push(`字段值与接口不一致：${fieldMismatches.join("；")}`);
+
+    // 4. 未证明的列必须以显式空单元格出现
+    const unprovableColumns = (frontend?.deviations ?? []).filter((entry) => entry.kind === "column_without_provable_field");
+    if (unprovableColumns.length > 0 && rendered.unprovable_cells === 0) {
+      problems.push("Spec 记录了无法证明来源的列，但页面上没有显式空列标记 —— 缺口被藏起来了");
+    }
+
+    return {
+      url,
+      data_endpoint: dataEndpoint,
+      static_texts_checked: new Set(staticTexts).size,
+      missing_texts: missingTexts,
+      rendered_rows: rendered.row_count,
+      expected_rows: expectedList?.length ?? null,
+      first_row_fields: rendered.first_row,
+      unprovable_cells_rendered: rendered.unprovable_cells,
+      console_errors: consoleErrors,
+      verdict: problems.length === 0 ? "passed" : "failed",
+      problems,
+      coverage_note:
+        "真浏览器 DOM 级检查：静态原文、行数、首行字段值、未证明列的显式留空。" +
+        "**像素级视觉比对仍未自动化**，不在本检查覆盖范围内。",
+    };
+  } catch (error) {
+    return { url, verdict: "failed", problems: [`前端渲染检查异常：${String(error?.message ?? error)}`] };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/**
+ * 起真服务，按验收用例打真请求，跑负向断言，并做「改数据 → 响应跟着变」的活性检查。
+ */
+export async function verifyAgainstDatabase({
+  projectDir,
+  port,
+  env,
+  cases,
+  samplesByCase = new Map(),
+  refusedShapes = [],
+  packageManager = "npm",
+  mutateFixture = null,
+  allowWriteCases = false,
+  frontend = null,
+  componentsSpec = null,
+}) {
+  const results = { server: null, requests: [], refused_shape_checks: [], liveness: null, frontend_render: null };
+  const server = spawn(packageManager, ["run", "start", "--", "--port", String(port)], {
+    cwd: projectDir,
+    env: { ...process.env, ...env, PORT: String(port) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const serverLog = [];
+  server.stdout.on("data", (chunk) => serverLog.push(String(chunk)));
+  server.stderr.on("data", (chunk) => serverLog.push(String(chunk)));
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const up = await waitForServer(`${base}/`, 90_000);
+    results.server = {
+      started: up,
+      port,
+      verdict: up ? "passed" : "failed",
+      log_tail: serverLog.join("").split("\n").slice(-40).join("\n"),
+    };
+    if (!up) return results;
+
+    for (const testCase of cases) {
+      const target = new URL(testCase.input.url);
+      const url = `${base}${target.pathname}${target.search}`;
+      const isWrite = !/^(GET|HEAD|OPTIONS)$/i.test(testCase.input.method ?? "GET");
+      // 写用例会**真的**往测试库里写数据。默认不跑 —— 必须由调用方显式开启，
+      // 并自己负责清理。默认跳过时如实记为 not_run，不算通过也不算失败。
+      if (isWrite && !allowWriteCases) {
+        results.requests.push({
+          case_id: testCase.case_id,
+          url,
+          verdict: "not_run",
+          skipped_reason:
+            "写用例默认不执行：它会在目标数据库里真实创建/修改数据。" +
+            "需要时用 --allow-write-verification 显式开启，并自行清理。",
+        });
+        continue;
+      }
+      let record;
+      try {
+        const headers = Object.fromEntries((testCase.input.headers ?? []).map((header) => [header.name, header.value]));
+        const hasBody = testCase.input.body !== null && testCase.input.body !== undefined;
+        if (hasBody && !Object.keys(headers).some((name) => name.toLowerCase() === "content-type")) {
+          headers["content-type"] = "application/json";
+        }
+        const response = await fetch(url, {
+          method: testCase.input.method,
+          headers,
+          body: hasBody ? JSON.stringify(testCase.input.body) : undefined,
+          signal: AbortSignal.timeout(20_000),
+        });
+        const text = await response.text();
+        let body = null;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = null;
+        }
+        record = { case_id: testCase.case_id, url, status: response.status, body, body_text_head: text.slice(0, 400) };
+      } catch (error) {
+        record = { case_id: testCase.case_id, url, error: String(error?.message ?? error) };
+      }
+      const assertion = assertCase(testCase, record, samplesByCase.get(testCase.case_id) ?? null);
+      results.requests.push({ ...record, write_case: isWrite, ...assertion });
+    }
+
+    results.refused_shape_checks = await assertRefusedShapes({ base, refusedShapes });
+
+    if (frontend?.generated && componentsSpec) {
+      results.frontend_render = await verifyFrontendRender({
+        base,
+        routePath: frontend.route_path,
+        componentsSpec,
+        frontend,
+        dataEndpoint: frontend.data_endpoint,
+      });
+    }
+
+    if (mutateFixture) {
+      // 活性探针必须是**读**用例：写接口的响应（例如新建主键）不会因为
+      // 改了某一行的内容而变化，拿它做探针只会得到一个假的"未变化"结论。
+      const probe = cases.find(
+        (testCase) =>
+          /^(GET|HEAD)$/i.test(testCase.input.method ?? "GET") &&
+          results.requests.find((r) => r.case_id === testCase.case_id)?.verdict === "passed",
+      );
+      if (!probe) {
+        results.liveness = {
+          performed: false,
+          verdict: "not_run",
+          note:
+            "没有可用作活性探针的**读**用例（写接口不能用来做活性探测）。" +
+            "本次未证明响应来自实际查询。",
+        };
+      } else {
+        const target = new URL(probe.input.url);
+        const url = `${base}${target.pathname}${target.search}`;
+        const before = await fetch(url).then((response) => response.text());
+        let undo = null;
+        let mutated = false;
+        const liveness = { performed: true, probe_case_id: probe.case_id, before_head: before.slice(0, 300) };
+        try {
+          undo = await mutateFixture();
+          mutated = true;
+          const after = await fetch(url).then((response) => response.text());
+          liveness.after_head = after.slice(0, 300);
+          liveness.changed_after_mutation = before !== after;
+        } catch (error) {
+          liveness.error = String(error?.message ?? error);
+          liveness.changed_after_mutation = null;
+        } finally {
+          // F-3：只要 mutation 真的执行过，撤销就必须尝试 —— 即使上面抛错。
+          if (mutated && undo) {
+            try {
+              await undo();
+              liveness.undo_attempted = true;
+              liveness.undo_succeeded = true;
+            } catch (error) {
+              liveness.undo_attempted = true;
+              liveness.undo_succeeded = false;
+              liveness.undo_error = String(error?.message ?? error);
+            }
+          } else {
+            liveness.undo_attempted = false;
+            liveness.undo_succeeded = null;
+          }
+        }
+        if (liveness.undo_succeeded === true) {
+          try {
+            const restored = await fetch(url).then((response) => response.text());
+            liveness.restored_after_undo = before === restored;
+          } catch (error) {
+            liveness.restored_after_undo = null;
+            liveness.restore_check_error = String(error?.message ?? error);
+          }
+        } else {
+          liveness.restored_after_undo = null;
+        }
+        const problems = [];
+        if (liveness.changed_after_mutation !== true) {
+          problems.push("改动测试库的数据后响应没有变化 —— 无法证明该接口真的在查库（可能是硬编码或假数据）");
+        }
+        if (mutated && liveness.undo_succeeded !== true) problems.push("撤销未成功：测试库可能残留本次改动");
+        if (liveness.restored_after_undo !== true) problems.push("撤销后响应未恢复原值");
+        liveness.verdict = problems.length === 0 ? "passed" : "failed";
+        liveness.problems = problems;
+        liveness.note =
+          liveness.verdict === "passed"
+            ? "改动测试库的数据后响应随之变化、撤销后恢复原值，证明响应来自实际查询，不是硬编码或假数据。"
+            : problems.join("；");
+        results.liveness = liveness;
+      }
+    } else {
+      results.liveness = {
+        performed: false,
+        verdict: "not_run",
+        note:
+          "未提供可逆的测试库改动命令（--liveness-mutate / --liveness-undo），未执行活性检查。" +
+          "没有这一步，build 通过与 HTTP 200 都不足以证明后端真的在查库。",
+      };
+    }
+  } finally {
+    server.kill("SIGTERM");
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+    if (!server.killed) server.kill("SIGKILL");
+  }
+  return results;
+}
+
+/**
+ * 汇总成一个明确的验证判定（F-2）。
+ * passed / failed / not_run 三态；调用方必须把 failed 传播成阻断缺口与非零退出。
+ */
+export function summarizeValidation(validation) {
+  const checks = [];
+  const push = (name, verdict, detail) => checks.push({ name, verdict: verdict ?? "not_run", detail: detail ?? null });
+
+  push("no_api_proxy", validation.no_api_proxy?.verdict, validation.no_api_proxy?.findings);
+  push("install", validation.build?.install?.verdict, validation.build?.install?.exit_code);
+  push("typecheck", validation.build?.typecheck?.verdict, validation.build?.typecheck?.exit_code);
+  push("build", validation.build?.build?.verdict, validation.build?.build?.exit_code);
+  push("server_start", validation.runtime?.server?.verdict, validation.runtime?.server?.started);
+  for (const request of validation.runtime?.requests ?? []) {
+    push(`acceptance_case:${request.case_id}`, request.verdict, request.problems);
+  }
+  for (const check of validation.runtime?.refused_shape_checks ?? []) {
+    push(`refused_shape:${check.label}`, check.verdict, check.problems);
+  }
+  push("frontend_render", validation.runtime?.frontend_render?.verdict, validation.runtime?.frontend_render?.problems);
+  push("liveness", validation.runtime?.liveness?.verdict, validation.runtime?.liveness?.problems);
+
+  const failed = checks.filter((check) => check.verdict === "failed");
+  const ran = checks.filter((check) => check.verdict !== "not_run");
+  const verdict = failed.length > 0 ? "failed" : ran.length === 0 ? "not_run" : "passed";
+  return {
+    verdict,
+    checks,
+    failed_checks: failed,
+    note:
+      verdict === "failed"
+        ? "存在失败的验证项；该代码包不得标记为 complete。"
+        : verdict === "not_run"
+          ? "未执行任何运行时验证。未验证 ≠ 通过。"
+          : "所有已执行的验证项均通过。仍不覆盖未执行的检查项。",
+  };
+}
+
+export function writeEnvFile(projectDir, env) {
+  writeFileSync(
+    join(projectDir, ".env.local"),
+    `${Object.entries(env).map(([name, value]) => `${name}=${value}`).join("\n")}\n`,
+  );
+  return join(projectDir, ".env.local");
+}
+
+export function projectExists(projectDir) {
+  return existsSync(join(projectDir, "package.json"));
+}

@@ -1,0 +1,166 @@
+{
+  "$schema": "baseline/spec/database-schema/v1",
+  "spec_version": "1.0",
+  "metadata": {
+    "target_database": "baseline_fixture"
+  },
+  "runtime": {
+    "dialect": {
+      "value": "mysql",
+      "evidence_level": "DERIVED",
+      "basis": "DDL 使用反引号标识符与 ENGINE=/CHARSET= 子句。"
+    },
+    "version": {
+      "value": null,
+      "evidence_level": "NOT_PROVEN"
+    },
+    "charset": {
+      "value": "utf8mb4",
+      "evidence_level": "PROVIDED_BY_CLIENT"
+    },
+    "collation": {
+      "value": "utf8mb4_general_ci",
+      "evidence_level": "PROVIDED_BY_CLIENT"
+    },
+    "timezone": {
+      "value": null,
+      "evidence_level": "NOT_PROVEN"
+    },
+    "sql_mode": {
+      "value": null,
+      "evidence_level": "NOT_PROVEN"
+    },
+    "transaction_isolation": {
+      "value": null,
+      "evidence_level": "NOT_PROVEN"
+    }
+  },
+  "ddl_evidence": {
+    "path": "evidence/database/ddl/cms_fixture.sql",
+    "sha256": "864ee3d98d5f4dbf55c5f2f18423cfa7a7e7f62563796dd21cc7900ed8a75b82",
+    "evidence_level": "PROVIDED_BY_CLIENT"
+  },
+  "tables": [
+    {
+      "table_name": "cms_article",
+      "column_count": 6,
+      "columns": [
+        "id",
+        "title",
+        "author",
+        "status",
+        "view_count",
+        "create_time"
+      ],
+      "column_declarations": [
+        {
+          "column_name": "id",
+          "declaration": "bigint NOT NULL AUTO_INCREMENT",
+          "data_type": "bigint",
+          "not_null": true,
+          "auto_increment": true,
+          "default": null
+        },
+        {
+          "column_name": "title",
+          "declaration": "varchar(200) NOT NULL",
+          "data_type": "varchar(200)",
+          "not_null": true,
+          "auto_increment": false,
+          "default": null
+        },
+        {
+          "column_name": "author",
+          "declaration": "varchar(64) NOT NULL",
+          "data_type": "varchar(64)",
+          "not_null": true,
+          "auto_increment": false,
+          "default": null
+        },
+        {
+          "column_name": "status",
+          "declaration": "tinyint NOT NULL DEFAULT '0'",
+          "data_type": "tinyint",
+          "not_null": true,
+          "auto_increment": false,
+          "default": "'0'"
+        },
+        {
+          "column_name": "view_count",
+          "declaration": "int NOT NULL DEFAULT '0'",
+          "data_type": "int",
+          "not_null": true,
+          "auto_increment": false,
+          "default": "'0'"
+        },
+        {
+          "column_name": "create_time",
+          "declaration": "datetime NOT NULL",
+          "data_type": "datetime",
+          "not_null": true,
+          "auto_increment": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "unique_keys": [],
+      "indexes": [
+        {
+          "name": "idx_cms_article_status",
+          "columns": [
+            "status"
+          ]
+        }
+      ],
+      "foreign_keys": [],
+      "engine": "InnoDB",
+      "charset": "utf8mb4",
+      "collation": "utf8mb4_general_ci"
+    },
+    {
+      "table_name": "cms_category",
+      "column_count": 2,
+      "columns": [
+        "id",
+        "name"
+      ],
+      "column_declarations": [
+        {
+          "column_name": "id",
+          "declaration": "bigint NOT NULL AUTO_INCREMENT",
+          "data_type": "bigint",
+          "not_null": true,
+          "auto_increment": true,
+          "default": null
+        },
+        {
+          "column_name": "name",
+          "declaration": "varchar(64) NOT NULL",
+          "data_type": "varchar(64)",
+          "not_null": true,
+          "auto_increment": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "unique_keys": [
+        {
+          "name": "uk_cms_category_name",
+          "columns": [
+            "name"
+          ]
+        }
+      ],
+      "indexes": [],
+      "foreign_keys": [],
+      "engine": "InnoDB",
+      "charset": "utf8mb4",
+      "collation": "utf8mb4_general_ci"
+    }
+  ],
+  "relations": []
+}

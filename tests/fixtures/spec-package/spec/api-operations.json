@@ -1,0 +1,233 @@
+{
+  "$schema": "baseline/spec/api-operations/v1",
+  "spec_version": "1.0",
+  "operations": [
+    {
+      "operation_id": "get-api-article-page-shape-09c5cb06b1f1",
+      "method": "GET",
+      "path_template": "/api/article/page",
+      "exact_url": "http://127.0.0.1:8971/api/article/page?pageNo=1&pageSize=5",
+      "triggers": [
+        "initial-load",
+        "pager-next-unfiltered",
+        "pager-prev-unfiltered"
+      ],
+      "capture_indices": [
+        0,
+        1,
+        2
+      ],
+      "request": {
+        "parameters": [
+          {
+            "source": "query",
+            "name": "pageNo",
+            "example": 1,
+            "type": "number",
+            "required": true,
+            "behavior": "pagination_page",
+            "pagination_base": null,
+            "pagination_base_evidence_level": "NOT_PROVEN",
+            "evidence_ref": "evidence/network/captures.json"
+          },
+          {
+            "source": "query",
+            "name": "pageSize",
+            "example": 5,
+            "type": "number",
+            "required": true,
+            "behavior": "pagination_size",
+            "evidence_ref": "evidence/network/captures.json"
+          }
+        ],
+        "headers": [
+          {
+            "name": "tenant-id",
+            "value": "1"
+          }
+        ],
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "content_type": "application/json; charset=utf-8",
+        "binary": null,
+        "sample_ref": "evidence/api-samples/get-api-article-page-shape-09c5cb06b1f1.sample.json",
+        "sample_capture_index": 0,
+        "shape": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "number"
+            },
+            "msg": {
+              "type": "string"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "total": {
+                  "type": "number"
+                },
+                "list": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "number"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "author": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "number"
+                      },
+                      "viewCount": {
+                        "type": "number"
+                      },
+                      "createTime": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "contract_evidence_level": "OBSERVED",
+        "rejection_reasons": []
+      },
+      "auth": {
+        "status": "no_authorization_header_observed",
+        "evidence_level": "OBSERVED",
+        "note": "这是「观察到的请求携带了什么」，不是「服务端是否强制鉴权」；后者需要专门的未授权探测证据。"
+      },
+      "evidence_refs": [
+        "evidence/network/captures.json"
+      ]
+    },
+    {
+      "operation_id": "get-api-article-page-shape-eb649526e8b8",
+      "method": "GET",
+      "path_template": "/api/article/page",
+      "exact_url": "http://127.0.0.1:8971/api/article/page?pageNo=1&pageSize=5&status=0",
+      "triggers": [
+        "search-click",
+        "pager-next",
+        "refresh-icon"
+      ],
+      "capture_indices": [
+        3,
+        4,
+        5
+      ],
+      "request": {
+        "parameters": [
+          {
+            "source": "query",
+            "name": "pageNo",
+            "example": 1,
+            "type": "number",
+            "required": true,
+            "behavior": "pagination_page",
+            "pagination_base": null,
+            "pagination_base_evidence_level": "NOT_PROVEN",
+            "evidence_ref": "evidence/network/captures.json"
+          },
+          {
+            "source": "query",
+            "name": "pageSize",
+            "example": 5,
+            "type": "number",
+            "required": true,
+            "behavior": "pagination_size",
+            "evidence_ref": "evidence/network/captures.json"
+          },
+          {
+            "source": "query",
+            "name": "status",
+            "example": 0,
+            "type": "number",
+            "required": true,
+            "behavior": "filter",
+            "evidence_ref": "evidence/network/captures.json"
+          }
+        ],
+        "headers": [
+          {
+            "name": "tenant-id",
+            "value": "1"
+          }
+        ],
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "content_type": "application/json; charset=utf-8",
+        "binary": null,
+        "sample_ref": "evidence/api-samples/get-api-article-page-shape-eb649526e8b8.sample.json",
+        "sample_capture_index": 3,
+        "shape": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "number"
+            },
+            "msg": {
+              "type": "string"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "total": {
+                  "type": "number"
+                },
+                "list": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "number"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "author": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "number"
+                      },
+                      "viewCount": {
+                        "type": "number"
+                      },
+                      "createTime": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "contract_evidence_level": "OBSERVED",
+        "rejection_reasons": []
+      },
+      "auth": {
+        "status": "no_authorization_header_observed",
+        "evidence_level": "OBSERVED",
+        "note": "这是「观察到的请求携带了什么」，不是「服务端是否强制鉴权」；后者需要专门的未授权探测证据。"
+      },
+      "evidence_refs": [
+        "evidence/network/captures.json"
+      ]
+    }
+  ]
+}

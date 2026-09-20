@@ -1,0 +1,123 @@
+/**
+ * 架构输入（G1）。
+ *
+ * 这是**项目组的输入**，不是生成器的默认值。关键选择缺失或不受支持时显式拒绝，
+ * 绝不静默回退到 Next.js 或任何其他默认栈（README G1/G2）。
+ *
+ * 架构输入是 JSON（templates/architecture.template.md 的机器可读对应物）。
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+export const ARCHITECTURE_SCHEMA = "baseline/code-generator/architecture/v1";
+
+/**
+ * 已实现的适配器。这是**事实清单**：不在这里的技术栈就是未实现，
+ * 不允许因为"看起来差不多"而复用某个适配器。
+ */
+export const ADAPTERS = Object.freeze({
+  "nextjs-route-handlers+mysql": {
+    id: "nextjs-route-handlers+mysql",
+    backend: { language: "typescript", framework: "next", api_style: "route-handlers" },
+    database: { engine: "mysql", driver: "mysql2" },
+    frontend_supported: true,
+    frontend: { language: "typescript", framework: "next" },
+    note:
+      "后端：迁移自旧 scripts/generate-backend-from-spec.mjs 的 Next.js Route Handlers + mysql2 生成能力。" +
+      "前端：从组件/行为 Spec 生成 Next.js 客户端页面 —— 结构来自实测矩形包含关系，" +
+      "样式只写实测计算样式，文案按证据决定是数据渲染还是逐字渲染，" +
+      "交互只接实际观察到的行为。语义命名仍是 Spec 侧的 AGENT_TODO。",
+  },
+});
+
+function fail(message) {
+  throw new Error(`architecture input: ${message}`);
+}
+
+function requireString(value, label) {
+  if (typeof value !== "string" || value.trim().length === 0) fail(`${label} is required`);
+  return value.trim();
+}
+
+export function loadArchitecture(path) {
+  const absolute = resolve(path);
+  if (!existsSync(absolute)) fail(`no such architecture file: ${absolute}`);
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(absolute, "utf8"));
+  } catch (error) {
+    fail(`architecture file is not valid JSON: ${error.message}`);
+  }
+  if (raw.$schema !== ARCHITECTURE_SCHEMA) {
+    fail(`unsupported $schema ${JSON.stringify(raw.$schema)}; expected ${ARCHITECTURE_SCHEMA}`);
+  }
+
+  const decidedBy = requireString(raw.decided_by, "decided_by");
+  const backend = raw.backend ?? {};
+  const database = raw.database ?? {};
+  const frontend = raw.frontend ?? null;
+
+  const backendLanguage = requireString(backend.language, "backend.language");
+  const backendFramework = requireString(backend.framework, "backend.framework");
+  const apiStyle = requireString(backend.api_style, "backend.api_style");
+  const dbEngine = requireString(database.engine, "database.engine");
+  const dbDriver = requireString(database.driver, "database.driver");
+
+  const adapter = Object.values(ADAPTERS).find(
+    (candidate) =>
+      candidate.backend.language === backendLanguage.toLowerCase() &&
+      candidate.backend.framework === backendFramework.toLowerCase() &&
+      candidate.backend.api_style === apiStyle.toLowerCase() &&
+      candidate.database.engine === dbEngine.toLowerCase() &&
+      candidate.database.driver === dbDriver.toLowerCase(),
+  );
+  if (!adapter) {
+    fail(
+      `no implemented adapter for ${backendLanguage}/${backendFramework}/${apiStyle} + ${dbEngine}/${dbDriver}. ` +
+        `Implemented adapters: ${Object.keys(ADAPTERS).join(", ")}. ` +
+        "拒绝生成 —— 不会回退到其他技术栈。",
+    );
+  }
+
+  if (frontend) {
+    const framework = requireString(frontend.framework, "frontend.framework");
+    if (!adapter.frontend_supported || framework.toLowerCase() !== adapter.frontend.framework) {
+      fail(
+        `frontend.framework ${JSON.stringify(framework)} 没有已实现的前端适配器；` +
+          `${adapter.id} 只实现了 ${adapter.frontend?.framework ?? "无"}。拒绝生成 —— 不会用别的框架顶替。`,
+      );
+    }
+  }
+
+  return {
+    schema: ARCHITECTURE_SCHEMA,
+    architecture_path: absolute,
+    decided_by: decidedBy,
+    decided_at: typeof raw.decided_at === "string" ? raw.decided_at : null,
+    adapter_id: adapter.id,
+    backend: { language: backendLanguage, framework: backendFramework, api_style: apiStyle },
+    database: {
+      engine: dbEngine,
+      driver: dbDriver,
+      // 连接参数是运行时配置，不进交付包；这里只记录**环境变量名**。
+      env_var_names: {
+        host: database.env?.host ?? "DATABASE_HOST",
+        port: database.env?.port ?? "DATABASE_PORT",
+        user: database.env?.user ?? "DATABASE_USER",
+        password: database.env?.password ?? "DATABASE_PASSWORD",
+        database: database.env?.database ?? "DATABASE_NAME",
+      },
+      migrations_allowed: database.migrations_allowed === true,
+    },
+    frontend: frontend ? { framework: requireString(frontend.framework, "frontend.framework"), route_path: typeof frontend.route_path === "string" ? frontend.route_path : "/" } : null,
+    package_manager: typeof raw.package_manager === "string" ? raw.package_manager : "npm",
+    notes: typeof raw.notes === "string" ? raw.notes : null,
+  };
+}
+
+/** 进交付包的架构副本：不含任何秘密。 */
+export function architectureForPackage(architecture) {
+  const { architecture_path: _ignored, ...rest } = architecture;
+  return { $schema: ARCHITECTURE_SCHEMA, ...rest };
+}

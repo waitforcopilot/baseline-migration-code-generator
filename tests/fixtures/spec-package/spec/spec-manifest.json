@@ -1,0 +1,141 @@
+{
+  "$schema": "baseline/spec/spec-manifest/v1",
+  "spec_version": "1.0",
+  "source_url": "http://127.0.0.1:8971/article",
+  "collection_mode": "DB_ASSET",
+  "contracts": {
+    "api_operations": {
+      "path": "spec/api-operations.json",
+      "status": "PRESENT"
+    },
+    "database_schema": {
+      "path": "spec/database-schema.json",
+      "status": "PRESENT"
+    },
+    "database_operations": {
+      "path": "spec/database-operations.json",
+      "status": "PRESENT"
+    },
+    "page_topology": {
+      "path": "spec/PAGE_TOPOLOGY.md",
+      "status": "PRESENT"
+    },
+    "behaviors": {
+      "path": "spec/BEHAVIORS.md",
+      "status": "PRESENT"
+    },
+    "components_markdown": {
+      "path": "spec/components/",
+      "status": "PRESENT",
+      "count": 8
+    },
+    "components": {
+      "path": "spec/components.json",
+      "status": "PRESENT"
+    },
+    "behaviors_machine": {
+      "path": "spec/behaviors.json",
+      "status": "PRESENT"
+    },
+    "acceptance_cases": {
+      "path": "spec/acceptance-cases.json",
+      "status": "PRESENT"
+    }
+  },
+  "operations": [
+    {
+      "operation_id": "get-api-article-page-shape-09c5cb06b1f1",
+      "method": "GET",
+      "path_template": "/api/article/page",
+      "response_contract": "OBSERVED",
+      "database_binding_complete": true,
+      "missing_fields": []
+    },
+    {
+      "operation_id": "get-api-article-page-shape-eb649526e8b8",
+      "method": "GET",
+      "path_template": "/api/article/page",
+      "response_contract": "OBSERVED",
+      "database_binding_complete": true,
+      "missing_fields": []
+    }
+  ],
+  "operation_summary": {
+    "total": 2,
+    "response_contract_observed": 2,
+    "database_binding_complete": 2
+  },
+  "component_specs": [
+    {
+      "path": "spec/components/header-region-1.spec.md",
+      "region_id": "region-1",
+      "agent_todo_open": false
+    },
+    {
+      "path": "spec/components/nav-region-2.spec.md",
+      "region_id": "region-2",
+      "agent_todo_open": false
+    },
+    {
+      "path": "spec/components/main-region-3.spec.md",
+      "region_id": "region-3",
+      "agent_todo_open": true
+    },
+    {
+      "path": "spec/components/section-search.spec.md",
+      "region_id": "region-4",
+      "agent_todo_open": false
+    },
+    {
+      "path": "spec/components/section-region-5.spec.md",
+      "region_id": "region-5",
+      "agent_todo_open": false
+    },
+    {
+      "path": "spec/components/section-region-6.spec.md",
+      "region_id": "region-6",
+      "agent_todo_open": true
+    },
+    {
+      "path": "spec/components/table-region-7.spec.md",
+      "region_id": "region-7",
+      "agent_todo_open": false
+    },
+    {
+      "path": "spec/components/footer-region-8.spec.md",
+      "region_id": "region-8",
+      "agent_todo_open": false
+    }
+  ],
+  "semantic_annotations": {
+    "open": 2,
+    "open_component_ids": [
+      "region-3",
+      "region-6"
+    ],
+    "applied": [
+      "region-1",
+      "region-2",
+      "region-4",
+      "region-5",
+      "region-7",
+      "region-8"
+    ],
+    "rejected": [],
+    "authored_by": "Opus 5（Agent 编写环节），针对 collector 夹具目标 fixture-cms",
+    "items": [
+      "semantic_name",
+      "interaction_intent",
+      "reuse_judgement"
+    ],
+    "note": "语义标注来自显式输入文件并逐条通过证据校验；未通过的已列在 rejected 里，未被合并。"
+  },
+  "readiness": {
+    "$comment": "这是「本 Spec 包里哪些操作可被生成器消费」的机械结论，不是上线批准。",
+    "operations_generatable": [
+      "get-api-article-page-shape-09c5cb06b1f1",
+      "get-api-article-page-shape-eb649526e8b8"
+    ],
+    "operations_must_be_refused": []
+  }
+}

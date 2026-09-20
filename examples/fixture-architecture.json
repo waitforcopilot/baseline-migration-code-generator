@@ -1,0 +1,28 @@
+{
+  "$schema": "baseline/code-generator/architecture/v1",
+  "decided_by": "本地夹具（用于三项目链路端到端验证；不代表任何项目组的最终架构选型）",
+  "decided_at": "2026-09-20T00:00:00Z",
+  "backend": {
+    "language": "typescript",
+    "framework": "next",
+    "api_style": "route-handlers"
+  },
+  "database": {
+    "engine": "mysql",
+    "driver": "mysql2",
+    "migrations_allowed": false,
+    "env": {
+      "host": "DATABASE_HOST",
+      "port": "DATABASE_PORT",
+      "user": "DATABASE_USER",
+      "password": "DATABASE_PASSWORD",
+      "database": "DATABASE_NAME"
+    }
+  },
+  "package_manager": "npm",
+  "notes": "夹具架构输入：后端 Next.js Route Handlers + mysql2，前端 Next.js 客户端页面（/article）。",
+  "frontend": {
+    "framework": "next",
+    "route_path": "/article"
+  }
+}

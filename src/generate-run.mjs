@@ -1,0 +1,294 @@
+/**
+ * 生成编排：Spec 包 + 架构输入 → code-package。
+ */
+
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeDirty, makePackageId } from "./lib/package-shell.mjs";
+import { readJson } from "./lib/redact.mjs";
+import { SpecPackage } from "./input/spec-package.mjs";
+import { architectureForPackage } from "./architecture.mjs";
+import { emitRouteFile, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
+import {
+  ENV_EXAMPLE,
+  NEXT_CONFIG,
+  NEXT_ENV_D_TS,
+  TSCONFIG,
+  dbModule,
+  packageJson,
+  routeFilePath,
+} from "./adapters/nextjs-mysql/scaffold.mjs";
+import { renderDelivery, renderHandoff } from "./delivery.mjs";
+
+const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PROJECT_VERSION = readJson(join(PROJECT_ROOT, "package.json")).version;
+
+export function generate({ specRoot, architecture, outDir, now = new Date() }) {
+  const input = new SpecPackage(specRoot);
+  const problems = input.verifyFiles();
+  if (problems.length > 0) {
+    throw new Error(
+      `spec package file references are inconsistent:\n${problems.map((p) => `  ${p.path}: ${p.problem}`).join("\n")}`,
+    );
+  }
+  if (architecture.adapter_id !== "nextjs-route-handlers+mysql") {
+    throw new Error(`no implemented adapter for ${architecture.adapter_id}`);
+  }
+
+  const writer = new PackageWriter({
+    root: resolve(outDir),
+    packageType: PACKAGE_TYPES.CODE,
+    packageId: makePackageId("code", input.specManifest.collection_mode ?? "target", now),
+    packageVersion: "1",
+    producer: {
+      project: "code-generator",
+      version: PROJECT_VERSION,
+      git_commit: gitCommitOf(PROJECT_ROOT),
+      git_worktree_dirty: gitWorktreeDirty(PROJECT_ROOT),
+    },
+    inputs: [input.identity, { kind: "architecture-input", decided_by: architecture.decided_by, adapter_id: architecture.adapter_id }],
+    now,
+  });
+
+  for (const gap of input.inheritedGaps) writer.addGap(gap);
+  writer.writeJsonFile("architecture.json", architectureForPackage(architecture), "归一化后的架构输入（不含秘密）");
+
+  const apiById = new Map(input.apiOperations.map((operation) => [operation.operation_id, operation]));
+  const databaseOperations = input.databaseOperations;
+  const mustRefuse = input.mustRefuse;
+
+  // ---- 按 method+path 分组 ----
+  const byRoute = new Map();
+  const refused = [];
+  for (const operation of databaseOperations) {
+    const api = apiById.get(operation.operation_id);
+    if (!api) {
+      refused.push({ operation_id: operation.operation_id, reasons: ["Spec 里没有对应的 API 操作定义"] });
+      continue;
+    }
+    if (mustRefuse.has(operation.operation_id)) {
+      // Spec 自己的结论优先：即使本地检查看起来能生成，也必须拒绝。
+      refused.push({
+        operation_id: operation.operation_id,
+        reasons: [
+          `Spec 的 readiness.operations_must_be_refused 列出了该操作；` +
+            `缺 ${operation.completeness?.missing_fields?.join(", ") ?? "未知"}`,
+        ],
+      });
+      continue;
+    }
+    const key = `${api.method} ${api.path_template}`;
+    if (!byRoute.has(key)) byRoute.set(key, { method: api.method, path: api.path_template, operations: [] });
+    byRoute.get(key).operations.push(operation);
+  }
+
+  // API 里有、但数据库契约里完全没有的操作，也要如实拒绝。
+  for (const api of input.apiOperations) {
+    if (databaseOperations.some((operation) => operation.operation_id === api.operation_id)) continue;
+    refused.push({ operation_id: api.operation_id, reasons: ["Spec 没有该操作的数据库契约，无法生成会真正查库的实现"] });
+  }
+
+  // ---- 生成工程 ----
+  const implemented = [];
+  const projectName = `generated-backend`;
+  writer.writeFile("project/package.json", packageJson(projectName), "生成工程的依赖与脚本");
+  writer.writeFile("project/tsconfig.json", TSCONFIG, "TypeScript 配置");
+  writer.writeFile("project/next.config.ts", NEXT_CONFIG, "Next.js 配置（明确不做反向代理）");
+  writer.writeFile("project/next-env.d.ts", NEXT_ENV_D_TS, "Next 类型引用");
+  writer.writeFile("project/src/lib/db.ts", dbModule(architecture.database.env_var_names), "数据库连接与查询执行");
+  writer.writeFile("project/.env.example", ENV_EXAMPLE(architecture.database.env_var_names), "环境变量样例（无凭据）");
+  writer.writeFile(
+    "project/.gitignore",
+    "node_modules/\n.next/\n.env.local\n.env*.local\n",
+    "生成工程的忽略清单：运行时产物与本地连接配置不进版本库",
+  );
+
+  for (const route of byRoute.values()) {
+    // F-1：把「这条路由上有哪些形态被拒绝了」交给代码生成，让守卫能给出确切理由。
+    const refusedOnThisRoute = refused.filter((entry) => {
+      const api = apiById.get(entry.operation_id);
+      return api && api.method === route.method && api.path_template === route.path;
+    });
+    const { source, refused: routeRefused } = emitRouteFile({
+      method: route.method,
+      operations: route.operations,
+      apiById,
+      refusedOperations: refusedOnThisRoute,
+    });
+    refused.push(...routeRefused);
+    if (!source) continue;
+    const relative = `project/${routeFilePath(route.path)}`;
+    writer.writeFile(relative, source, `Route Handler：${route.method} ${route.path}`);
+    for (const operation of route.operations) {
+      if (routeRefused.some((entry) => entry.operation_id === operation.operation_id)) continue;
+      implemented.push({
+        operation_id: operation.operation_id,
+        method: route.method,
+        path_template: route.path,
+        file: relative,
+        spec_refs: {
+          api_operation: `spec/api-operations.json#${operation.operation_id}`,
+          database_operation: `spec/database-operations.json#${operation.operation_id}`,
+        },
+        statements: operation.statements.map((statement) => statement.parameterized_sql),
+        tables: operation.allowed_tables,
+      });
+    }
+  }
+
+  // ---- 前端（G3）----
+  let frontend = { requested_framework: null, generated: false, reason: "架构输入未要求前端。", deviations: [] };
+  if (architecture.frontend) {
+    if (!input.has("spec/components.json") || !input.has("spec/behaviors.json")) {
+      frontend = {
+        requested_framework: architecture.frontend.framework,
+        generated: false,
+        reason: "Spec 包里没有机器可读的 components.json / behaviors.json，无法生成前端。",
+        deviations: [],
+      };
+    } else {
+      // 图标原文按引用从 Spec 包里读出来交给生成器。
+      const assetMarkup = new Map();
+      for (const component of input.readJson("spec/components.json").components ?? []) {
+        for (const control of component.controls ?? []) {
+          const reference = control.icon_asset?.markup_ref;
+          if (!reference || assetMarkup.has(reference) || !input.has(reference)) continue;
+          assetMarkup.set(reference, input.readText(reference));
+        }
+      }
+      const page = emitPageFile({
+        assetMarkup,
+        componentsSpec: input.readJson("spec/components.json"),
+        behaviorsSpec: input.readJson("spec/behaviors.json"),
+        apiOperations: input.apiOperations,
+        implementedOperationIds: implemented.map((entry) => entry.operation_id),
+        routePath: architecture.frontend.route_path,
+      });
+      if (page.source) {
+        const relative = `project/${pageFilePath(architecture.frontend.route_path)}`;
+        writer.writeFile(relative, page.source, `页面：${architecture.frontend.route_path}`);
+        writer.writeFile("project/src/app/layout.tsx", PAGE_LAYOUT, "Next.js 根布局");
+        frontend = {
+          requested_framework: architecture.frontend.framework,
+          generated: true,
+          route_path: architecture.frontend.route_path,
+          file: relative,
+          driving_operation: page.driving_operation,
+          data_endpoint: page.data_endpoint,
+          reason: null,
+          deviations: page.deviations,
+        };
+      } else {
+        frontend = {
+          requested_framework: architecture.frontend.framework,
+          generated: false,
+          reason: page.refusal,
+          driving_operation: page.driving_operation,
+          deviations: page.deviations,
+        };
+      }
+    }
+  }
+
+  const implementationMap = {
+    $schema: "baseline/code-package/implementation-map/v1",
+    adapter_id: architecture.adapter_id,
+    spec_package: input.identity,
+    implemented,
+    refused: dedupeRefusals(refused),
+    frontend,
+  };
+  writer.writeJsonFile("implementation-map.json", implementationMap, "生成文件/接口与输入 Spec 的对应关系");
+
+  for (const refusal of implementationMap.refused) {
+    writer.addGap({
+      id: `G-refused-${refusal.operation_id}`,
+      what: `操作 ${refusal.operation_id} 未生成。`,
+      why: refusal.reasons.join("；"),
+      impact: "该接口在生成工程里不存在；调用方会得到 404，而不是假数据。",
+      owner_stage: "spec-analyzer / collector（按 Spec 缺口的 owner_stage）",
+      blocking: false,
+    });
+  }
+  if (architecture.frontend && !frontend.generated) {
+    writer.addGap({
+      id: "G3-frontend-not-generated",
+      what: `架构输入要求 ${architecture.frontend.framework} 前端，但本次没有生成页面。`,
+      why: frontend.reason,
+      impact: "交付物只有后端；前后端联通验证无法在本包内完成。",
+      owner_stage: "spec-analyzer（证据不足）/ code-generator",
+      blocking: true,
+    });
+  }
+  for (const deviation of frontend.deviations ?? []) {
+    if (deviation.kind === "semantic_name_missing") continue;
+    writer.addGap({
+      id: `G3-${deviation.kind}-${deviation.component_id ?? "page"}-${deviation.control_index ?? deviation.text ?? ""}`.slice(0, 90),
+      what: `前端偏差（${deviation.kind}）：${deviation.control_identity ?? deviation.text ?? deviation.component_id}`,
+      why: deviation.note,
+      impact: "页面在这一处没有还原目标的行为/内容。",
+      owner_stage: "collector（补采）/ spec-analyzer（补证据）",
+      blocking: false,
+    });
+  }
+  if (implemented.length === 0) {
+    writer.addGap({
+      id: "G4-no-operation-implemented",
+      what: "没有任何操作被生成。",
+      why: "Spec 里所有操作都缺必需契约或被 readiness 明确要求拒绝。",
+      impact: "生成工程没有可用接口，不构成交付。",
+      owner_stage: "spec-analyzer / collector",
+      blocking: true,
+    });
+  }
+
+  return { writer, input, implementationMap, architecture };
+}
+
+export function seal({ writer, input, implementationMap, architecture, validation, status }) {
+  // F-6：构建会改写交付目录里的文件，必须在封包**之前**按实物重新核验登记。
+  const integrity = writer.refreshRegisteredFiles();
+  validation.package_integrity = {
+    refreshed_after_build: integrity.refreshed,
+    missing_after_build: integrity.missing,
+    note:
+      integrity.refreshed.length === 0 && integrity.missing.length === 0
+        ? "封包前重新核验：所有登记文件与磁盘实物一致。"
+        : "封包前重新核验：按实物刷新了登记信息（构建过程改写了部分文件）。",
+  };
+  if (integrity.missing.length > 0) {
+    writer.addGap({
+      id: "G6-registered-file-missing",
+      what: `${integrity.missing.length} 个已登记文件在封包时不存在：${integrity.missing.join(", ")}`,
+      why: "生成后到封包之间文件被删除或移动。",
+      impact: "交付清单与实物不一致。",
+      owner_stage: "code-generator",
+      blocking: true,
+    });
+  }
+  writer.writeJsonFile("validation/results.json", validation, "实际构建/路由/查询验证结果");
+  writer.writeFile(
+    "DELIVERY.md",
+    renderDelivery({ writer, implementationMap, architecture, validation }),
+    "依赖、配置、启动、缺口与风险",
+  );
+  return writer.seal({
+    status: status ?? (writer.blockingGaps.length > 0 ? PACKAGE_STATUS.BLOCKED : PACKAGE_STATUS.COMPLETE),
+    handoffMarkdown: renderHandoff({ writer, input, implementationMap, architecture, validation }),
+    extra: { adapter_id: architecture.adapter_id, implementation_map_ref: "implementation-map.json" },
+  });
+}
+
+function dedupeRefusals(refusals) {
+  const merged = new Map();
+  for (const refusal of refusals) {
+    if (!merged.has(refusal.operation_id)) merged.set(refusal.operation_id, { operation_id: refusal.operation_id, reasons: [] });
+    merged.get(refusal.operation_id).reasons.push(...refusal.reasons);
+  }
+  for (const entry of merged.values()) entry.reasons = [...new Set(entry.reasons)];
+  return [...merged.values()].sort((a, b) => a.operation_id.localeCompare(b.operation_id));
+}
+
+export { refusalReasons };

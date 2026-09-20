@@ -1,0 +1,390 @@
+{
+  "contract_version": "1.0.0",
+  "package_type": "spec-package",
+  "package_id": "spec-fixture-cms-20260920T051621Z",
+  "package_version": "1",
+  "created_at": "2026-09-20T05:16:21.332Z",
+  "producer": {
+    "project": "spec-analyzer",
+    "version": "0.1.0",
+    "git_commit": "f607e59dd56ae40936f533bc88982ab0636e2cc9",
+    "git_worktree_dirty": true
+  },
+  "inputs": [
+    {
+      "kind": "evidence-package",
+      "package_id": "evd-fixture-cms-20260920T051331Z",
+      "package_version": "1",
+      "contract_version": "1.0.0",
+      "status": "complete",
+      "created_at": "2026-09-20T05:13:31.163Z",
+      "producer": {
+        "project": "collector",
+        "version": "0.1.0",
+        "git_commit": "235192cc9c35b730fe1488e4df4cbd7fba64c809",
+        "git_worktree_dirty": true
+      },
+      "read_from": "/Users/waitforpro/source/baseline/collector/output/chain"
+    }
+  ],
+  "status": "complete",
+  "spec_manifest_ref": "spec/spec-manifest.json",
+  "evidence_closure": {
+    "references": 125,
+    "broken": 0
+  },
+  "files": [
+    {
+      "path": "evidence/api-samples/get-api-article-page-shape-09c5cb06b1f1.sample.json",
+      "purpose": "操作 get-api-article-page-shape-09c5cb06b1f1 的成功响应样本（脱敏，来自采集包）",
+      "bytes": 643,
+      "sha256": "704c76e0f9cc0ac81527e63d9c17e8ee3db4e5313596b0a88a08b848a86f4986"
+    },
+    {
+      "path": "evidence/api-samples/get-api-article-page-shape-eb649526e8b8.sample.json",
+      "purpose": "操作 get-api-article-page-shape-eb649526e8b8 的成功响应样本（脱敏，来自采集包）",
+      "bytes": 643,
+      "sha256": "b21b0d64da06cce6082f53c43a532cf661be5f748d4de861492fe7cb725e270e"
+    },
+    {
+      "path": "evidence/database/ddl/cms_fixture.sql",
+      "purpose": "客户 DDL 原件（只读支持材料）",
+      "bytes": 806,
+      "sha256": "864ee3d98d5f4dbf55c5f2f18423cfa7a7e7f62563796dd21cc7900ed8a75b82"
+    },
+    {
+      "path": "evidence/database/sql/window-1.raw.txt",
+      "purpose": "SQL 日志窗口原件（只读支持材料）",
+      "bytes": 1526,
+      "sha256": "a485877ee9b5ad85acd0b988b1b27349f755553f69ce82dffe12796688c043cd"
+    },
+    {
+      "path": "evidence/network/captures.json",
+      "purpose": "原始网络采集（只读支持材料，来自采集包）",
+      "bytes": 11925,
+      "sha256": "e74cc7d20881ae30c84a475c5bd5c610c49c99fd9a33b5603b908c667a02dfb4"
+    },
+    {
+      "path": "evidence/page/assets.json",
+      "purpose": "页面资产索引（只读支持材料）",
+      "bytes": 1990,
+      "sha256": "b1a084cd1f4fff02d978e34112cee3beefbef19d413e1fb9dd30d4ac0eddc26f"
+    },
+    {
+      "path": "evidence/page/assets/inline-70e94561ff3fff5d.svg",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 137,
+      "sha256": "70e94561ff3fff5d45eabe633bf95be2df78aadcb34527b96bcbf44602c2b576"
+    },
+    {
+      "path": "evidence/page/assets/inline-bc7cc0fc8b1c145e.svg",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 136,
+      "sha256": "bc7cc0fc8b1c145e04f4dd8b55435ccdc803951822f0f7e39e6c4bca92b84266"
+    },
+    {
+      "path": "evidence/page/observation.json",
+      "purpose": "页面观察原件（只读支持材料，来自采集包）",
+      "bytes": 149007,
+      "sha256": "935f160005a8e4a6643e38436ac8c87c62ed7dc6a92ac778fef1e23888a85a13"
+    },
+    {
+      "path": "evidence/page/screenshots/full-page.png",
+      "purpose": "整页截图（只读支持材料）",
+      "bytes": 68905,
+      "sha256": "439f339715ee7f02dfc20e560fe38ed22e619b232e257a36e427f1331d9c7463"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-1.png",
+      "purpose": "区域 region-1 截图（只读支持材料）",
+      "bytes": 4754,
+      "sha256": "f8b25ac9fe50bc4fa9d3a207ba3e42d1ced5811484d9e9486babb9226220b132"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-2.png",
+      "purpose": "区域 region-2 截图（只读支持材料）",
+      "bytes": 5059,
+      "sha256": "b63b641e4dc9aa9ae8391143cbb55e69f79700c2bfa4ebaedaaaf3972c6a2ce6"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-3.png",
+      "purpose": "区域 region-3 截图（只读支持材料）",
+      "bytes": 56683,
+      "sha256": "be4555b48e0ff64c888863a1d9c0da4e93d485e4dfe95226c36ac4d25e97f3bf"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-4.png",
+      "purpose": "区域 region-4 截图（只读支持材料）",
+      "bytes": 6212,
+      "sha256": "d34da5be9db83cbb2ccb3dc12e987a53efdc4ec8939645ac7b4c149647c5bbaa"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-5.png",
+      "purpose": "区域 region-5 截图（只读支持材料）",
+      "bytes": 6587,
+      "sha256": "06aac2da6a669583fd0f56d61d1c1f3daf0e46e06dddfbc68a20496dabd0179c"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-6.png",
+      "purpose": "区域 region-6 截图（只读支持材料）",
+      "bytes": 42631,
+      "sha256": "201598903396a45d1c05297131843ff17a484c2d8020efcc79580f791af52940"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-7.png",
+      "purpose": "区域 region-7 截图（只读支持材料）",
+      "bytes": 38594,
+      "sha256": "e667f5b650fb8a286fda7cf5b8b6ada2625a58392c5274b06c2a382d51c81732"
+    },
+    {
+      "path": "evidence/page/screenshots/region-region-8.png",
+      "purpose": "区域 region-8 截图（只读支持材料）",
+      "bytes": 3201,
+      "sha256": "445ec549229db111acd470b560849fc4e118b9155951a50afd88f56483349b60"
+    },
+    {
+      "path": "evidence/page/screenshots/scroll-scroll-0-bottom.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 38714,
+      "sha256": "b46cef65526b4094a390940ca9e58e7c87ae9b9012b370516821b23ef0740f9b"
+    },
+    {
+      "path": "evidence/ui/journey.json",
+      "purpose": "行程证据（只读支持材料）",
+      "bytes": 32434,
+      "sha256": "21ae69bc123965cb99a52b91447d9f8083ae667c15c206fcde43be2e156b7c2a"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-disabled-bulk-delete-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 72649,
+      "sha256": "83f2a84046a2174c2f30c625dfa8784b0a7cb6a983c2ef6536f49a1833e02fe6"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-disabled-bulk-delete-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 72649,
+      "sha256": "83f2a84046a2174c2f30c625dfa8784b0a7cb6a983c2ef6536f49a1833e02fe6"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-export-opens-dialog-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 72649,
+      "sha256": "83f2a84046a2174c2f30c625dfa8784b0a7cb6a983c2ef6536f49a1833e02fe6"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-export-opens-dialog-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 66453,
+      "sha256": "7d257deecf1aedb52d29b61da0464e50d06bd6c57257c077adc202363b6742d3"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-next-page-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 66453,
+      "sha256": "7d257deecf1aedb52d29b61da0464e50d06bd6c57257c077adc202363b6742d3"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-next-page-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69400,
+      "sha256": "53916f6de3507b9f7ac9796de1efb40b74d05982f834fd81154ab8c8f2033189"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-refresh-icon-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 66453,
+      "sha256": "7d257deecf1aedb52d29b61da0464e50d06bd6c57257c077adc202363b6742d3"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-refresh-icon-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 66453,
+      "sha256": "7d257deecf1aedb52d29b61da0464e50d06bd6c57257c077adc202363b6742d3"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-search-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69400,
+      "sha256": "53916f6de3507b9f7ac9796de1efb40b74d05982f834fd81154ab8c8f2033189"
+    },
+    {
+      "path": "evidence/ui/screenshots/click-search-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69020,
+      "sha256": "c205778566b7502df148a804907a4b40b205025fff4e63d41b1a464170265900"
+    },
+    {
+      "path": "evidence/ui/screenshots/next-page-unfiltered-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 68685,
+      "sha256": "ff665cf9caf58079fc4772fa6edc373aff4201c5ac3a7bc4a8df9c962c213d81"
+    },
+    {
+      "path": "evidence/ui/screenshots/next-page-unfiltered-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 68926,
+      "sha256": "b0e68caf085af92cb5e5ab439075544c6c826fc50a645602714ca841e21ed9a4"
+    },
+    {
+      "path": "evidence/ui/screenshots/prev-page-unfiltered-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69007,
+      "sha256": "0e0c869203787f52787af3ea20eb01140563427d837b9e48bbdd5c6f35581192"
+    },
+    {
+      "path": "evidence/ui/screenshots/prev-page-unfiltered-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 68685,
+      "sha256": "ff665cf9caf58079fc4772fa6edc373aff4201c5ac3a7bc4a8df9c962c213d81"
+    },
+    {
+      "path": "evidence/ui/screenshots/select-status-draft-after.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69020,
+      "sha256": "c205778566b7502df148a804907a4b40b205025fff4e63d41b1a464170265900"
+    },
+    {
+      "path": "evidence/ui/screenshots/select-status-draft-before.png",
+      "purpose": "Spec 引用的证据（按引用自动从采集包补齐）",
+      "bytes": 69007,
+      "sha256": "0e0c869203787f52787af3ea20eb01140563427d837b9e48bbdd5c6f35581192"
+    },
+    {
+      "path": "HANDOFF.md",
+      "purpose": "交接说明",
+      "bytes": 8781,
+      "sha256": "9d478b6c2ea58a01cf234e8c0f3c97a640579f6c964ae7b9d4afe6d9c7052b1f"
+    },
+    {
+      "path": "spec/acceptance-cases.json",
+      "purpose": "验收用例：前置、输入、预期、证据来源",
+      "bytes": 7511,
+      "sha256": "e30105572ad826fbb9f458ceac59a689fa9eee56900aa3e35c866b5beccdc23f"
+    },
+    {
+      "path": "spec/api-operations.json",
+      "purpose": "精确 API 操作契约",
+      "bytes": 6760,
+      "sha256": "2ab1ea1c1928b1d46f88ddfc2b9bd2145149703e6b7e9f3ca173ebe880f19754"
+    },
+    {
+      "path": "spec/behaviors.json",
+      "purpose": "机器可读的行为 Spec（生成器消费）",
+      "bytes": 11519,
+      "sha256": "63b6da80095add94f5d74514e81b82b276eb25d4689d1788f501bd5738ca51f2"
+    },
+    {
+      "path": "spec/BEHAVIORS.md",
+      "purpose": "行为（实际观察结果）",
+      "bytes": 1942,
+      "sha256": "8cf4c8fc71902df6dbbd50d7f48b2dcf71a75ae171d5bcb4e4cea36a1d31e02c"
+    },
+    {
+      "path": "spec/components.json",
+      "purpose": "机器可读的页面/组件 Spec（生成器消费）",
+      "bytes": 155695,
+      "sha256": "53338446d3d735496e278791afbbd96e8c09c12fc9943baa8dac64139723776a"
+    },
+    {
+      "path": "spec/components/footer-region-8.spec.md",
+      "purpose": "组件 Spec：region-8",
+      "bytes": 3714,
+      "sha256": "bf5f315bb3c3f279d723488f61225b3bdeb9a9925f360536e1685ee69af32049"
+    },
+    {
+      "path": "spec/components/header-region-1.spec.md",
+      "purpose": "组件 Spec：region-1",
+      "bytes": 3243,
+      "sha256": "448a800ed4bb0ea97bd9cfe2156a71c4b717954503eb906015c85b852a5b8ff9"
+    },
+    {
+      "path": "spec/components/main-region-3.spec.md",
+      "purpose": "组件 Spec：region-3",
+      "bytes": 3143,
+      "sha256": "ce44aefc8d63b2264bb388fb1814fc8783110b1e3b486342f56167dd1432f0c6"
+    },
+    {
+      "path": "spec/components/nav-region-2.spec.md",
+      "purpose": "组件 Spec：region-2",
+      "bytes": 3460,
+      "sha256": "8daada15749648e1e76050e70ea4718a39a1415d1cfa2b2dc68e79d0496c0e11"
+    },
+    {
+      "path": "spec/components/section-region-5.spec.md",
+      "purpose": "组件 Spec：region-5",
+      "bytes": 3850,
+      "sha256": "5e5c854171df75ae765508ca16bfc425a3f855cddf2d5b651bd8499ab9123afc"
+    },
+    {
+      "path": "spec/components/section-region-6.spec.md",
+      "purpose": "组件 Spec：region-6",
+      "bytes": 3076,
+      "sha256": "337a4dcadcd80c1252de0aba459cf9a2095a27e3e6974021d0f737ecbb4e2d3a"
+    },
+    {
+      "path": "spec/components/section-search.spec.md",
+      "purpose": "组件 Spec：region-4",
+      "bytes": 4199,
+      "sha256": "3741978eedd2392dc9f461a706b5195a21463619c737d56d08dd4765ff165ea4"
+    },
+    {
+      "path": "spec/components/table-region-7.spec.md",
+      "purpose": "组件 Spec：region-7",
+      "bytes": 5963,
+      "sha256": "7c57bfa1c970156dbdc716f9ed830ec8ab990da83947a8391f05ead9f8d77521"
+    },
+    {
+      "path": "spec/database-operations.json",
+      "purpose": "参数化数据库操作契约",
+      "bytes": 19273,
+      "sha256": "f88ea809d6f794ec59f882f57e86ad1e3d56c507dcc20f1501b9656279e8b966"
+    },
+    {
+      "path": "spec/database-schema.json",
+      "purpose": "数据库结构契约（来源：客户提供的 DDL）",
+      "bytes": 4058,
+      "sha256": "a8f7520aab2e0ae58f1a0d149c4b373b8d2d2d7c984c8dcb7b6e80c87a249afe"
+    },
+    {
+      "path": "spec/evidence-closure.json",
+      "purpose": "包内证据引用闭合检查结果",
+      "bytes": 1264,
+      "sha256": "d4ccb697fb7e77bf286988560fadb0c63ac0f30a96ed57bfb6410c74de0b944e"
+    },
+    {
+      "path": "spec/PAGE_TOPOLOGY.md",
+      "purpose": "页面拓扑",
+      "bytes": 2012,
+      "sha256": "b2dbc8d543dc09132a9146580cf6357fa1861d35939ebd74b8ae84411c80cdf8"
+    },
+    {
+      "path": "spec/schema-validation.json",
+      "purpose": "稳定入口的 JSON Schema 校验结果",
+      "bytes": 644,
+      "sha256": "35905872016ebdb91dc440c56667dcaff6564ba36a64e32728684a7e3ed82b62"
+    },
+    {
+      "path": "spec/SPEC-INDEX.md",
+      "purpose": "Spec 索引",
+      "bytes": 1962,
+      "sha256": "8d925253e56c96e81ffb2835601073bc098093843e2ccfd6cc8543c333022bba"
+    },
+    {
+      "path": "spec/spec-manifest.json",
+      "purpose": "Spec 各入口与缺口索引",
+      "bytes": 3704,
+      "sha256": "e082ea0e563c2b8b93b296205ea4320061670489b46af23064dde92b93112b23"
+    }
+  ],
+  "gaps": [
+    {
+      "id": "S4-component-spec-agent-todo",
+      "what": "2 份组件 Spec 的语义命名 / 交互意图 / 复用判断尚未完成：region-3, region-6",
+      "why": "语义标注来自显式输入文件并逐条通过证据校验；未通过的已列在 rejected 里，未被合并。",
+      "impact": "这些区域没有可验证的语义名；生成器只用机器 id，不对外展示语义名。",
+      "owner_stage": "spec-analyzer（Agent 编写环节）",
+      "blocking": false
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "inline_svg": [
+    {
+      "kind": "inline_svg",
+      "asset_ref": "evidence/page/assets/inline-bc7cc0fc8b1c145e.svg",
+      "sha256": "bc7cc0fc8b1c145e04f4dd8b55435ccdc803951822f0f7e39e6c4bca92b84266",
+      "bytes": 136,
+      "owner": {
+        "tag": "button",
+        "id": "refresh",
+        "class": "icon-btn",
+        "accessible_name": "刷新",
+        "rect": {
+          "x": 498,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      }
+    },
+    {
+      "kind": "inline_svg",
+      "asset_ref": "evidence/page/assets/inline-bc7cc0fc8b1c145e.svg",
+      "sha256": "bc7cc0fc8b1c145e04f4dd8b55435ccdc803951822f0f7e39e6c4bca92b84266",
+      "bytes": 136,
+      "owner": {
+        "tag": "button",
+        "id": "refresh",
+        "class": "icon-btn",
+        "accessible_name": "刷新",
+        "rect": {
+          "x": 498,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      }
+    },
+    {
+      "kind": "inline_svg",
+      "asset_ref": "evidence/page/assets/inline-70e94561ff3fff5d.svg",
+      "sha256": "70e94561ff3fff5d45eabe633bf95be2df78aadcb34527b96bcbf44602c2b576",
+      "bytes": 137,
+      "owner": {
+        "tag": "button",
+        "id": "export",
+        "class": "icon-btn",
+        "accessible_name": null,
+        "rect": {
+          "x": 542,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      }
+    },
+    {
+      "kind": "inline_svg",
+      "asset_ref": "evidence/page/assets/inline-70e94561ff3fff5d.svg",
+      "sha256": "70e94561ff3fff5d45eabe633bf95be2df78aadcb34527b96bcbf44602c2b576",
+      "bytes": 137,
+      "owner": {
+        "tag": "button",
+        "id": "export",
+        "class": "icon-btn",
+        "accessible_name": null,
+        "rect": {
+          "x": 542,
+          "y": 88,
+          "width": 32,
+          "height": 32
+        }
+      }
+    }
+  ],
+  "external": [],
+  "not_fetched": [],
+  "truncated": false,
+  "total_external_referenced": 0
+}

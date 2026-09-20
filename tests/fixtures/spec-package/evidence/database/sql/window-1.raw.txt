@@ -1,0 +1,13 @@
+2026-09-20 13:13:31.550979	59	Connect	root@localhost on baseline_fixture using TCP/IP
+2026-09-20 13:13:31.551679	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 0
+2026-09-20 13:13:31.552704	59	Query	SELECT COUNT(*) AS total FROM cms_article
+2026-09-20 13:13:35.400163	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 5
+2026-09-20 13:13:35.400753	59	Query	SELECT COUNT(*) AS total FROM cms_article
+2026-09-20 13:13:36.016547	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article ORDER BY id DESC LIMIT 5 OFFSET 0
+2026-09-20 13:13:36.016996	59	Query	SELECT COUNT(*) AS total FROM cms_article
+2026-09-20 13:13:36.966669	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 0
+2026-09-20 13:13:36.967204	59	Query	SELECT COUNT(*) AS total FROM cms_article WHERE status = 0
+2026-09-20 13:13:37.582982	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 5
+2026-09-20 13:13:37.583499	59	Query	SELECT COUNT(*) AS total FROM cms_article WHERE status = 0
+2026-09-20 13:13:38.199769	59	Query	SELECT id, title, author, status, view_count, create_time FROM cms_article WHERE status = 0 ORDER BY id DESC LIMIT 5 OFFSET 5
+2026-09-20 13:13:38.200138	59	Query	SELECT COUNT(*) AS total FROM cms_article WHERE status = 0

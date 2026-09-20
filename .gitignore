@@ -3,17 +3,17 @@ node_modules/
 .venv/
 __pycache__/
 *.pyc
-dist/
-build/
-coverage/
-# 本地输入、交付与秘密
-input/
-output/
-work/
+/dist/
+/build/
+/coverage/
+# 本地输入、交付与秘密（锚定到仓库根：否则 `input/` 会连 `src/input/` 一起忽略掉源码）
+/input/
+/output/
+/work/
 .env
 .env.*
 !.env.example
-secrets/
+/secrets/
 .auth/
 *.log
 .DS_Store

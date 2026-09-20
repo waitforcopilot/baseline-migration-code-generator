@@ -1,0 +1,26 @@
+{
+  "checked_files": 25,
+  "references": 125,
+  "broken": [],
+  "resolved_from_input_package": [
+    "evidence/page/assets/inline-bc7cc0fc8b1c145e.svg",
+    "evidence/page/assets/inline-70e94561ff3fff5d.svg",
+    "evidence/ui/screenshots/next-page-unfiltered-before.png",
+    "evidence/ui/screenshots/next-page-unfiltered-after.png",
+    "evidence/ui/screenshots/prev-page-unfiltered-before.png",
+    "evidence/ui/screenshots/prev-page-unfiltered-after.png",
+    "evidence/ui/screenshots/select-status-draft-before.png",
+    "evidence/ui/screenshots/select-status-draft-after.png",
+    "evidence/ui/screenshots/click-search-before.png",
+    "evidence/ui/screenshots/click-search-after.png",
+    "evidence/ui/screenshots/click-next-page-before.png",
+    "evidence/ui/screenshots/click-next-page-after.png",
+    "evidence/ui/screenshots/click-refresh-icon-before.png",
+    "evidence/ui/screenshots/click-refresh-icon-after.png",
+    "evidence/ui/screenshots/click-export-opens-dialog-before.png",
+    "evidence/ui/screenshots/click-export-opens-dialog-after.png",
+    "evidence/ui/screenshots/click-disabled-bulk-delete-before.png",
+    "evidence/ui/screenshots/click-disabled-bulk-delete-after.png",
+    "evidence/page/screenshots/scroll-scroll-0-bottom.png"
+  ]
+}
