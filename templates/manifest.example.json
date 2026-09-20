@@ -1,0 +1,15 @@
+{
+  "contract_version": "0.1",
+  "package_type": "code-package",
+  "package_id": null,
+  "package_version": null,
+  "created_at": null,
+  "producer": {
+    "project": "code-generator",
+    "git_commit": null
+  },
+  "inputs": [],
+  "status": "draft",
+  "files": [],
+  "gaps": []
+}
