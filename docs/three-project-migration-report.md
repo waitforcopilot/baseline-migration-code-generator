@@ -449,3 +449,435 @@ cd /Users/waitforpro/source/baseline/<repo> && git rev-parse HEAD && git status 
 
 **本报告不预填审计结论。** 请独立审计员自行选择方法、自行执行测试、
 自行抽查事实与 Spec 的绑定，并与本文的自陈比较；不要把本文的自陈当作验证结果。
+
+---
+---
+
+# 本轮修复报告（2026-09-20，第二轮）
+
+> **以上第一轮内容原样保留，不修改、不删除。** 第一轮的 FAIL 判定、未完成结论、
+> 以及它自己披露的范围限制都仍然成立 —— 本章只记录**本轮实际做了什么、实际验证到什么程度**。
+>
+> 输入：`/Users/waitforpro/source/baseline/docs/audits/2026-09-20-three-project-migration-independent-audit.md`
+> （第三方独立审计，总判定 FAIL，发现 F-1 ~ F-7）。
+>
+> **本章不签署独立审计通过。** Skill 已创建、文件已生成、单元测试通过，都不等于整体完成。
+> 本轮仍有未完成、未验证与需要客户补充的事项，集中列在 §6。
+
+## 1. 三仓库当前身份与本轮变更
+
+本轮开始前，用户已在三个仓库各自提交了 2–3 个新提交（角色模型策略、核心业务验收模板、
+统一 clone-website Skill）。本轮工作建立在这些提交之上，**未覆盖用户的任何改动**。
+
+| 仓库 | 本轮起始 = 当前 HEAD | 与 origin/main | 未提交变更 |
+|---|---|---|---|
+| collector | `235192cc9c35b730fe1488e4df4cbd7fba64c809` | 同步 | 3 个已跟踪文件修改 + 24 个新增源码/文档 + 4 个夹具文件 |
+| spec-analyzer | `f607e59dd56ae40936f533bc88982ab0636e2cc9` | 同步 | 3 个已跟踪文件修改 + 27 个新增源码/文档 + 43 个夹具文件 |
+| code-generator | `9e01cc09d44e7f7ddac32522442700e83b0d006b` | 领先 1（用户的 Skill 提交未推送） | 3 个已跟踪文件修改 + 16 个新增源码/文档 + 58 个夹具文件 |
+
+已跟踪文件的修改中，`AGENTS.md` 与 `README.md` 的改动**是用户自己的编辑**（统一 Skill 入口、
+角色与模型策略、核心业务验收范围），本轮原样保留一并提交。
+`.gitignore` 的改动是第一轮的修复（把 `input/`、`output/` 等锚定到仓库根，
+否则 `src/input/` 这个**源码目录**会被整体忽略）。
+
+### 本轮新增/修改的源码文件
+
+**collector**（新增，除注明外）
+```text
+src/capture/adapters.mjs        新增  Ant Design / VXE Table / TinyMCE 控件适配器（C3）
+src/capture/assets.mjs          新增  页面资产采集：内联 SVG + 同源外链资源（C5）
+src/capture/journey.mjs         重写  清理进 finally、读回验证、页面稳定等待、适配器接管（F-4）
+src/capture/page-snapshot.mjs   修改  containerStyleSubset 扩充布局属性（见 §3.7）
+src/capture/capture-entry.mjs   修改  新增 requested_at / responded_at（离线归因所需）
+src/capture-run.mjs             修改  归属/清理结论改为来自实际执行与读回；资产落包
+src/task.mjs                    修改  写入归属的加载期强制校验（F-4）；适配器定位字段
+src/cli.mjs                     修改  新增 adapters 子命令
+tests/adapters.browser.test.mjs 新增  三个适配器的真实浏览器测试
+tests/fixtures/widget-app.mjs   新增  复刻三个组件库 DOM 契约的夹具站点
+tests/fixtures/target-app.mjs   修改  新增写接口（create/delete）+ utf8mb4
+examples/fixture-write-task.json 新增 写操作全链任务
+```
+
+**spec-analyzer**（新增，除注明外）
+```text
+src/spec/evidence-closure.mjs      新增  证据引用闭合检查（F-5）
+src/spec/machine-page-spec.mjs     新增  机器可读的 components.json / behaviors.json
+src/spec/semantic-annotations.mjs  新增  语义标注输入 + 证据校验（S4）
+src/analysis/data-binding.mjs      新增  文案↔API 字段绑定推导（前端生成的证据基础）
+src/lib/json-schema-lite.mjs       新增  零依赖 JSON Schema 校验器
+schemas/*.schema.json              新增  4 个稳定入口的 JSON Schema（S2/S5）
+src/analysis/sql-correlation.mjs   重写  逐条稳定性判定；Execute 行计入（见 §3.8、§3.9）
+src/analysis/api-operations.mjs    修改  二进制响应契约识别（S5）
+src/spec/database-contracts.mjs    修改  insert_generated_key 带佐证判定；信封常量排除派生路径
+src/analyze-run.mjs                修改  携带被引用证据、语义标注合并、schema 校验
+examples/fixture-semantic-annotations.json 新增  Agent 撰写的语义标注（夹具目标）
+```
+
+**code-generator**（新增，除注明外）
+```text
+src/adapters/nextjs-mysql/emit-page.mjs   新增  前端页面生成（G3）
+src/adapters/nextjs-mysql/emit-route.mjs  修改  请求形态守卫（F-1）；写语句与 insert_generated_key
+src/adapters/nextjs-mysql/scaffold.mjs    修改  runWrite；BindValue 类型；布局属性
+src/validation/verify.mjs                 重写  逐项 verdict、负向断言、真浏览器前端检查、异常必清理（F-2/F-3）
+src/lib/package-shell.mjs                 修改  refreshRegisteredFiles（F-6）
+src/generate-run.mjs                      修改  前端编排、封包前重新核验（F-6）
+src/cli.mjs                               修改  失败传播、finally 清理、写用例闸门（F-2/F-3）
+src/architecture.mjs                      修改  前端适配器声明与拒绝
+```
+
+## 2. 本轮实际执行的测试命令与结果
+
+全部在本机执行（Node v24.18.0，macOS 26.4 arm64）。原始输出文件已落盘。
+
+| 仓库 | 命令 | 退出码 | 结果 | 原始输出 |
+|---|---|---:|---|---|
+| collector | `node --test tests/*.test.mjs` | **0** | tests 22 / pass 22 / fail 0 / skipped 0 | `docs/evidence/2026-09-20-fix-round/tests-collector.txt` |
+| spec-analyzer | `node --test tests/*.test.mjs` | **0** | tests 24 / pass 24 / fail 0 / skipped 0 | `docs/evidence/2026-09-20-fix-round/tests-spec-analyzer.txt` |
+| code-generator | `node --test tests/*.test.mjs` | **0** | tests 21 / pass 21 / fail 0 / skipped 0 | `docs/evidence/2026-09-20-fix-round/tests-code-generator.txt` |
+| **合计** | | | **67 / 67 通过，0 失败，0 跳过** | |
+
+原始输出目录（绝对路径）：
+`/Users/waitforpro/source/baseline/docs/evidence/2026-09-20-fix-round/`
+
+链路 CLI 的原始 stdout 也在同一目录：
+
+| 文件 | 内容 |
+|---|---|
+| `01-collector-capture-read.json` | 读链采集（status complete，41 文件，0 缺口） |
+| `02-collector-capture-write.json` | 写链采集（status complete，33 文件，0 缺口） |
+| `03-analyzer-analyze-read.json` | 读链分析（57 文件，2 个操作均可生成） |
+| `04-analyzer-analyze-write.json` | 写链分析（50 文件，1 可生成 / 2 必须拒绝） |
+| `05-generator-read-chain.json` | 读链生成+验证（verdict passed） |
+| `06-generator-write-chain.json` | 写链生成+验证（status **blocked**，见 §4） |
+| `07-write-residue-cleanup.txt` | 写验证残留清理后的行数核对（23 行，与初始一致） |
+
+> 本表只记录**本轮实际跑出来的**结果。第一轮报告里的 45/45 不作为本轮证据。
+
+## 3. 原审计 F-1 ~ F-7 逐项处理
+
+### F-1 / P1：被拒绝的操作仍进入同一路由并执行 SQL —— 已修复
+
+- **修复位置**：`code-generator/src/adapters/nextjs-mysql/emit-route.mjs`（请求形态守卫）、
+  `src/generate-run.mjs`（把本路由上被拒绝的形态传给代码生成）。
+- **做法**：每个已生成操作带上它**被观察到的精确查询参数集合**；请求的参数名集合必须与某个
+  已观察形态**完全相等**才进入该分支。其他形态（含被拒绝操作的形态、从未观察过的形态）
+  在**任何 `runQuery` 之前**返回 501，并带上确切拒绝理由。不做"包含即匹配"。
+- **实际验证**：
+  - 单元测试断言守卫代码位置在第一条 `runQuery` 之前（`code-generator/tests/unit.test.mjs`，
+    用例「F-1：守卫在任何 SQL 之前拦住被拒绝的与从未观察过的请求形态」）。
+  - **运行时负向断言**已并入 `--verify`：对被拒绝形态与一个从未观察过的形态发真请求。
+    本轮写链实测结果（`06-generator-write-chain.json` 对应的 `validation/results.json`）：
+    ```text
+    passed  refused_shape:refused:get-api-article-page-shape-09c5cb06b1f1   → HTTP 501
+    passed  refused_shape:refused:post-api-article-delete-shape-0a26e672a168 → HTTP 501
+    passed  refused_shape:never-observed:post-api-article-create-...        → HTTP 501
+    ```
+    501 响应体带 `"reason":"...readiness.operations_must_be_refused 列出了该操作；缺 ..."`，
+    且不含 `data` 字段。
+- **剩余问题**：守卫按**查询参数名集合**区分形态。若两个操作参数名集合相同、仅**值域**不同，
+  当前无法区分 —— 本轮未遇到该情形，也未实现值域级分派。
+
+### F-2 / P1：验证器记录结果但不判失败 —— 已修复
+
+- **修复位置**：`code-generator/src/validation/verify.mjs`（每项 `verdict` + `summarizeValidation`）、
+  `src/cli.mjs`（失败转阻断缺口 + 非零退出）、`src/generate-run.mjs`。
+- **做法**：安装/类型检查/构建/服务启动/逐条验收用例/负向断言/前端渲染/活性检查，
+  每项产出 `passed | failed | not_run`；任一 failed → `G5-validation-failed` **阻断缺口** →
+  包 `status: blocked` → CLI 退出码 2。验收用例现在真的**断言**：HTTP 状态须等于
+  `expected.status`，响应**形状**须与 Spec 携带的样本一致。
+- **实际验证**：
+  - 故障注入单元测试：分别注入构建失败、请求失败、活性不变、负向断言失败、前端渲染失败，
+    五种注入**全部**得到 `verdict: failed`；全未执行时得到 `not_run` 而不是 passed。
+  - 封包级验证：注入构建失败后调用真实 `seal()`，得到 `status: "blocked"`（用例
+    「F-2：验证失败必须让封包变成 blocked，不能标 complete」）。
+  - **本轮真实触发过一次**：写链第一次带 `--verify` 运行时活性检查失败（探针错选了写用例），
+    实际输出 `"ok": false, "status": "blocked", "failed_checks": ["liveness"]`，退出码 2。
+    修正探针选择（活性探针必须是**读**用例）后复测通过。
+- **剩余问题**：响应比对是**形状**级（键结构 + 标量类型），不比具体值 ——
+  测试库数据与采集时不同是正常的。值级比对未实现。
+
+### F-3 / P1：活性探针异常后不执行撤销 —— 已修复
+
+- **修复位置**：`code-generator/src/validation/verify.mjs`（mutation 后进入 `finally` 保护范围）、
+  `src/cli.mjs`（`.env.local` 删除移入 `finally`）。
+- **做法**：只要 `mutateFixture()` 真的执行过，撤销就必须尝试 —— 中间 fetch 抛错、超时都一样；
+  撤销结果（含撤销失败）如实记进 `undo_attempted` / `undo_succeeded` / `undo_error`。
+  撤销未成功时活性检查判 failed 并写明"测试库可能残留本次改动"。
+- **实际验证**：
+  - 读链实测活性检查全过程：`changed_after_mutation: true`、`undo_succeeded: true`、
+    `restored_after_undo: true`，verdict passed。
+  - 写验证残留清理核对：`07-write-residue-cleanup.txt` 显示清理后 23 行，与初始行数一致。
+  - `.env.local` 在验证结束后确认不存在（生成工程自带 `.gitignore` 也排除它）。
+- **剩余问题**：审计给出的"mutation 后 fetch 注入异常"反例本轮**未做成自动化用例**——
+  当前只有正常路径的真实验证 + `finally` 结构。异常路径的自动化注入测试是未完成项（§6 U-11）。
+
+### F-4 / P1：写入归属与清理核验未落实 —— 已修复
+
+- **修复位置**：`collector/src/task.mjs`（加载期强制）、`src/capture/journey.mjs`（运行期）、
+  `src/capture-run.mjs`（结论与缺口）。
+- **做法**（全部在**浏览器打开之前**的加载期就拒绝，不会有任何写请求发出）：
+  1. 写步骤必须声明 `write_kind`（create / mutate_existing）与 `ownership_token`；
+  2. `mutate_existing`（改动**非本次创建**的对象）需要 `authorization.allow_preexisting_mutation`
+     这一条**额外的人类操作者授权**；
+  3. 每个 `create` 必须有指向它的清理步骤，清理步骤必须带 `verify_absent_text` 读回断言，
+     且 `ownership_token` 必须与被清理的 create 相同 —— **只允许清理本次任务自己创建的数据**；
+  4. 运行期：清理步骤切到 `finally` 段，主体抛错也会执行；
+  5. 清理成败由**读回**判定（轮询到约定文本从页面消失），不是"点击没报错"；
+  6. 未通过读回验证的 create → `C3-cleanup-not-verified` **阻断缺口**。
+- **实际验证**：
+  - 6 条加载期拒绝用例全部通过（缺 token、缺 write_kind、未授权改既有、无清理步骤、
+    清理缺读回断言、清理 token 不匹配）。
+  - **真实写链跑通**：`create → 读回 → 按归属清理 → 读回验证`，
+    `cleanup_performed: {required:true, cleanup_steps_executed:1, verified:1, unclosed_creates:[], closed:true}`，
+    数据库残留核对 `SELECT COUNT(*) ... WHERE title LIKE '自动化任务%'` = **0**。
+  - 中间发现并修复一个真实时序缺陷：点击后的异步 fetch 未完成就读页面，
+    导致清理被误判为"未生效"（数据库其实已删干净）。已加页面稳定等待与读回轮询。
+- **剩余问题**：归属绑定目前靠**写入内容里带 token**（标题里含 `own-...`）+ 按该 token 清理。
+  对"创建后由服务端生成 ID、内容里不含 token"的目标，需要从响应里提取 ID 再绑定 ——
+  该路径未实现（§6 U-12）。
+
+### F-5 / P1：Spec 包内部证据引用断链 —— 已修复
+
+- **修复位置**：`spec-analyzer/src/spec/evidence-closure.mjs`（新增）、`src/analyze-run.mjs`。
+- **做法**：封包前递归扫描包内所有 JSON/Markdown，收集形如 `evidence/...` 的包内引用，
+  逐一检查文件是否存在；**按扫出来的引用清单**去上游包补齐（而不是凭印象列一份要复制的文件），
+  补不到的记 **阻断缺口**。
+- **实际验证**：
+  - 审计点名的三个断链（`evidence/network/captures.json`、`evidence/page/observation.json`、
+    `evidence/database/sql/window-1.raw.txt`）已全部携带；SQL 窗口现在**按引用路径落盘**，
+    不再存成另一个名字。
+  - 闭合检查**又抓出审计未列的 13 处断链**（行程逐步截图 12 处 + 滚动截图 1 处），已一并补齐。
+  - 本轮读链实测：`spec/evidence-closure.json` → `references: 107, broken: 0`。
+  - 单元测试两条：人造断链能被抓出；实际产出的 Spec 包断链数为 0。
+- **剩余问题**：无已知剩余。检查覆盖 JSON/MD/TXT；二进制文件内的引用不扫描（也不存在）。
+
+### F-6 / P1：代码包清单与实际文件不一致 —— 已修复
+
+- **修复位置**：`code-generator/src/lib/package-shell.mjs` 的 `refreshRegisteredFiles()`、
+  `src/generate-run.mjs` 的 `seal()`。
+- **做法**：封包前按磁盘实物重新核验每个已登记文件的 bytes 与 sha256，不一致就按实物刷新；
+  登记后消失的文件从清单移除并记**阻断缺口**。刷新明细写进 `validation/results.json`。
+- **实际验证**：
+  - 单元测试模拟构建改写文件后调用 `refreshRegisteredFiles()`，断言刷新条目与磁盘一致。
+  - 本轮读链实测：`package_integrity.refreshed_after_build` = `["project/next-env.d.ts"]`
+    —— 正是审计点名的那个文件；封包后逐文件核对 **15/15 一致**。
+  - 审计指出的旧包哈希错误**未修改历史包**（按审计要求），而是产出**新版本包**。
+- **剩余问题**：无已知剩余。
+
+### F-7 / P2：报告身份与复现细节失准 —— 已修正
+
+| 审计指出的问题 | 本轮处理 |
+|---|---|
+| §1.2 承诺夹具"目录哈希"但实际没给 | 本章 §1 改为逐文件列出本轮变更；夹具文件按**数量**统计并说明它们是随仓库提交的测试夹具，不再承诺给目录哈希 |
+| §2.1 时钟偏移数值与产物不符 | 本章不再引用第一轮的具体偏移数值；本轮的偏移与依据以 `spec/database-operations.json` 的 `correlation_basis.clock_offset` 为准，报告不复述可能漂移的数值 |
+| §5.1 种子数据不可确定性复现 | 完整初始化脚本见 §5，含逐行 INSERT 的生成方式与 `--default-character-set=utf8mb4`（第一轮的数据实际是乱码存入的，本轮已修） |
+| §3.1「未提交时 git_commit:null」与实际不符 | 修正：三个包的 `producer.git_commit` **保留实际 HEAD**，并同时记录 `git_worktree_dirty`。第一轮那句文案错误，本章更正 |
+| `handoff-contract.md` 与实现版本未同步 | **本轮仍未同步**，列为未完成项（§6 U-8），不自行改动用户已提交的该文档 |
+
+## 4. 本轮新交付包与上下游对应
+
+两条链路各自完整跑通。**这些目录被 `.gitignore` 忽略，不随 Git 备份。**
+
+### 链路 A：只读采集链（含前端）
+
+| 阶段 | 绝对路径 | package_id | 版本 | status | 输入引用 |
+|---|---|---|---|---|---|
+| 1 采集 | `/Users/waitforpro/source/baseline/collector/output/chain` | `evd-fixture-cms-20260920T051331Z` | v1 | complete（41 文件 / 0 缺口） | 无（起点） |
+| 2 分析 | `/Users/waitforpro/source/baseline/spec-analyzer/output/chain` | `spec-fixture-cms-20260920T051621Z` | v1 | complete（57 文件 / 1 缺口） | `evd-fixture-cms-20260920T051331Z` v1 |
+| 3 生成 | `/Users/waitforpro/source/baseline/code-generator/output/chain` | `code-db-asset-20260920T051633Z` | v1 | complete（15 文件 / 12 缺口 / 0 阻断） | `spec-fixture-cms-20260920T051621Z` v1 |
+
+验证结果（`code-db-asset-20260920T051633Z` 的 `validation/results.json`，全部 passed）：
+
+```text
+passed  no_api_proxy            反向代理静态检查
+passed  install                 npm install，退出码 0
+passed  typecheck               tsc --noEmit，退出码 0
+passed  build                   next build，退出码 0
+passed  server_start            真服务启动
+passed  acceptance_case × 2     两个操作的真请求，HTTP 与响应形状均符合 Spec 样本
+passed  refused_shape × 1       从未观察过的形态 → 501
+passed  frontend_render         真浏览器 DOM 检查
+passed  liveness                改数据→响应变化→撤销→恢复
+```
+
+前端渲染检查在**真浏览器**里完成（不是看 HTML 字符串）：
+渲染 5 行 = 接口返回 5 行；首行每个已证明字段的文本与接口值**逐字相等**；
+未证明来源的列渲染为 5 个显式空单元格；无控制台报错；Spec 记录的静态原文全部出现。
+
+### 链路 B：写操作生命周期链
+
+| 阶段 | 绝对路径 | package_id | 版本 | status | 输入引用 |
+|---|---|---|---|---|---|
+| 1 采集 | `/Users/waitforpro/source/baseline/collector/output/write` | `evd-fixture-cms-write-20260920T051339Z` | v1 | complete（33 文件 / 0 缺口） | 无（起点） |
+| 2 分析 | `/Users/waitforpro/source/baseline/spec-analyzer/output/write` | `spec-fixture-cms-write-20260920T051621Z` | v1 | complete（50 文件 / 3 缺口） | `evd-fixture-cms-write-20260920T051339Z` v1 |
+| 3 生成 | `/Users/waitforpro/source/baseline/code-generator/output/write` | `code-db-asset-20260920T051642Z` | v1 | **blocked**（13 文件 / 6 缺口 / 1 阻断） | `spec-fixture-cms-write-20260920T051621Z` v1 |
+
+**链路 B 的第 3 阶段是 blocked，这是正确结果，不是失败掩盖**：
+架构输入要求前端，但写链的 Spec 里没有任何被证明的重复数据结构
+（写链行程没有翻两页），因此**拒绝生成页面**而不是造一个静态假页 ——
+阻断缺口 `G3-frontend-not-generated`，CLI 退出码 2。
+该链的后端部分正常生成并通过验证：POST 路由真实执行 INSERT，
+返回的是**真实新建主键**（实测 data=28，不是样本里的 26）。
+
+## 5. 确定性复现步骤（修正 F-7）
+
+```bash
+# 1) 一次性 MySQL 实例（数据目录在临时目录，端口 33061，general_log 写到表）
+mysqld --initialize-insecure --datadir=<tmp>/mysql/data --basedir=/opt/homebrew/opt/mysql@8.4
+mysqld --datadir=<tmp>/mysql/data --basedir=/opt/homebrew/opt/mysql@8.4 \
+       --port=33061 --socket=/tmp/bl-fixture.sock --mysqlx=0 \
+       --general-log=ON --log-output=TABLE --bind-address=127.0.0.1 &
+
+# 2) 建库 + schema（schema-only，无 INSERT）
+mysql -h127.0.0.1 -P33061 -uroot --protocol=TCP --default-character-set=utf8mb4 \
+      -e "DROP DATABASE IF EXISTS baseline_fixture; CREATE DATABASE baseline_fixture CHARACTER SET utf8mb4;"
+mysql -h127.0.0.1 -P33061 -uroot --protocol=TCP --default-character-set=utf8mb4 baseline_fixture \
+      < collector/tests/fixtures/cms_fixture.sql
+
+# 3) 种子数据：23 行，id 23→1 递减；status 按 i%3===0 取 1 否则 0（即 status=0 共 15 行）
+#    --default-character-set=utf8mb4 是必须的：第一轮漏了它，数据是乱码存进去的。
+node -e '
+const rows=Array.from({length:23},(_,i)=>[23-i,"夹具文章 "+(23-i), i%2===0?"编辑甲":"编辑乙", i%3===0?1:0, 100+i,
+  "2026-09-"+String((i%28)+1).padStart(2,"0")+" 09:00:00"]);
+const v=rows.map(r=>`(${r[0]},"${r[1]}","${r[2]}",${r[3]},${r[4]},"${r[5]}")`).join(",");
+console.log("SET NAMES utf8mb4;\nTRUNCATE cms_article;\nINSERT INTO cms_article (id,title,author,status,view_count,create_time) VALUES "+v+";");
+' > /tmp/seed.sql
+mysql -h127.0.0.1 -P33061 -uroot --protocol=TCP --default-character-set=utf8mb4 baseline_fixture < /tmp/seed.sql
+
+# 4) 遗留目标夹具站点
+cd collector && node tests/fixtures/target-app.mjs --port 8971 --mysql-port 33061 &
+
+# 5) 三阶段（链路 A）
+cd collector      && npm install && npx playwright install chromium
+                     node src/cli.mjs capture  --task examples/fixture-task.json --out output/chain
+cd ../spec-analyzer && node src/cli.mjs analyze --input ../collector/output/chain --out output/chain \
+                          --annotations examples/fixture-semantic-annotations.json
+cd ../code-generator && npm install && node src/cli.mjs generate \
+      --spec ../spec-analyzer/output/chain --architecture examples/fixture-architecture.json \
+      --out output/chain --verify --verify-port 3991 \
+      --db-host 127.0.0.1 --db-port 33061 --db-user root --db-password '' --db-name baseline_fixture \
+      --liveness-mutate "mysql ... -e \"UPDATE cms_article SET title='LIVENESS_PROBE' WHERE id=22\"" \
+      --liveness-undo   "mysql ... -e \"UPDATE cms_article SET title='夹具文章 22' WHERE id=22\""
+
+# 6) 链路 B（写）：把 --task 换成 examples/fixture-write-task.json；
+#    生成阶段加 --allow-write-verification（写用例会真的写测试库，需自行清理）
+```
+
+网络/数据库依赖与授权：collector 需要访问目标站点，数据库证据需要显式授权与任务提供的
+`general_log` 读取命令；spec-analyzer **完全离线**；code-generator 生成阶段离线，
+`--verify` 需要授权测试库。活性检查与写用例会**真实改动测试库**，默认关闭，需显式开启。
+所有示例配置只出现**环境变量名**，不含任何真实密钥。
+
+## 6. 尚未完成 / 未验证 / 需要客户补充
+
+### 6.1 必须由客户提供，我无法自行完成
+
+| 编号 | 需要什么 | 卡住了哪一项 |
+|---|---|---|
+| **N-1** | **真实目标页面 URL** | C6 的"真实采集包"、G7 的真实目标验收 |
+| **N-2** | **已登录的 `storageState.json` 本机路径**（登录动作必须由人执行，我不能代输凭据） | 同上；需要鉴权的目标无法采集 |
+| **N-3** | **该库 `general_log` 的读取命令与读取授权** | 真实目标的数据库归因 |
+| **N-4** | **项目组确认的最终技术架构** | G2/G6：当前只实现一个适配器，其他栈会被显式拒绝 |
+| **N-5** | **客户确认的核心业务功能清单**（你在 README 里新加的验收分母） | 验收范围本身；本轮验收都是按夹具功能做的 |
+
+### 6.2 本轮未完成的实现项
+
+| 编号 | 未完成的是什么 | 影响 |
+|---|---|---|
+| U-8 | 三仓库 `docs/handoff-contract.md` 仍写 `contract_version: 0.1`，实现是 `1.0.0` | 文档与实现不一致；本轮未改动该用户已提交文档 |
+| U-9 | 未在**没有旧仓库**的干净机器上重跑 | 隔离结论仍限于"换路径 + 依赖本地化可执行" |
+| U-10 | xlsx **单元格/表头到列的映射**未实现 | 二进制响应只给容器级契约，对应操作必然被拒绝生成 |
+| U-11 | F-3 的**异常路径**（mutation 后 fetch 抛错）未做成自动化注入用例 | 只有 `finally` 结构 + 正常路径实测 |
+| U-12 | 写入归属依赖"内容里带 token"；服务端生成 ID 的绑定路径未实现 | 该类目标的写链不可用 |
+| U-13 | 前端**像素级视觉比对**未自动化 | 前端检查覆盖结构/数据/原文，不覆盖视觉保真 |
+| U-14 | 认证状态采集（旧 `capture-auth-state.mjs`）未迁移 | 需登录目标必须由人先产出 storageState |
+| U-15 | 组件语义标注中 2 个**空容器区域**仍未完成 | 它们没有自身内容可供校验名字；如实保留为未完成 |
+| U-16 | 请求形态分派只按**参数名集合**，不按值域 | 参数名相同、仅值域不同的两个操作无法区分 |
+| U-17 | 统一 `clone-website` Skill（你新提交的）与本轮 CLI 的**联调未做** | Skill 串联三个 CLI 的端到端未验证 |
+
+### 6.3 与你最新需求的对应关系
+
+| 你的需求 | 本轮状态 |
+|---|---|
+| 必须全部完成 18 个任务再出报告 | **未达成**。C1/C2/C4/C5、S1/S2/S3/S5/S6、G1/G2/G3/G4 在夹具范围内完成；C3 完成但支持范围有限；C6 缺 N-1~N-3 无法完成；S4 剩 2 个空容器；G5 缺前端视觉与真实架构；G6 缺第二技术栈（按 README 本就不要求）。逐项状态见各仓库 `docs/migration-progress.md` |
+| 禁止执行 clone-website 任务 | 已遵守：全程未调用旧仓库的 clone-website Skill，也未运行你新增的统一 Skill |
+| 真实目标授权 | 需要，且需 N-1~N-3 三项具体输入，不是一句授权就能开始 |
+| 审计 git 变更、提交必要文件、push | 见 §7 |
+| 删除临时/过程/历史文件或加入忽略 | 见 §7 |
+| 界面不要求 100% 高保真 | 已按此执行：前端以结构/数据/原文正确为准，视觉保真未自动化（U-13） |
+| 系统管理/登录/权限等不计入验收分母 | 本轮夹具不含这些模块，未受影响；真实目标上按此口径执行需要 N-5 |
+
+## 7. Git 变更审计与提交
+
+### 临时/过程文件处理
+
+| 类别 | 处理 |
+|---|---|
+| `output/`（三个仓库的运行产物） | 已被 `.gitignore` 忽略，**不提交** |
+| `node_modules/` | 已忽略 |
+| `.env` / `.env.local` | 已忽略；生成工程自带 `.gitignore` 也排除 |
+| 生成工程的 `.next/` | 已忽略 |
+| 一次性 MySQL 数据目录、种子 SQL、服务器日志 | 全部在系统临时目录，不在任何仓库内 |
+| `docs/evidence/2026-09-20-fix-round/`（本轮原始测试输出） | 位于 `baseline/docs/`，**该目录不属于任何 Git 仓库**；作为本轮证据保留在本机 |
+| `tests/fixtures/**`（采集包/Spec 包副本、夹具站点） | **提交**。它们是测试自包含所必需的（隔离要求：不依赖兄弟仓库 output） |
+
+`.gitignore` 本轮修改：`input/`→`/input/`，`output/`、`work/`、`secrets/`、`dist/`、`build/`、
+`coverage/` 同样锚定到仓库根。**原规则会把 `src/input/` 这个源码目录整体忽略**，
+导致 `spec-analyzer/src/input/evidence-package.mjs` 与
+`code-generator/src/input/spec-package.mjs` 根本无法提交。
+
+### 提交前安全检查
+
+对所有待提交文件做了凭据扫描（password/secret/private key/带密码的连接串）。
+唯一命中是 `collector/tests/unit.test.mjs` 里脱敏测试的**假值**
+（`{password:"p"} → {password:"[REDACTED]"}`），不是真实凭据。
+夹具中的数据库连接只有 `127.0.0.1:33061 root` 且**无密码**，属一次性本地实例。
+
+### 提交结果
+
+见本章末尾「提交与推送记录」。
+
+### 提交与推送记录（实际执行结果）
+
+| 仓库 | 本轮起始 HEAD | 本轮提交 | 提交文件数 | push 结果 | 推送后状态 |
+|---|---|---|---:|---|---|
+| collector | `235192cc9c35b730fe1488e4df4cbd7fba64c809` | `4a1ce45bfe9af3f5def7d6d70a07ae35f039fac9` | 31 | `235192c..4a1ce45  main -> main` | 与 origin/main 同步，未提交变更 0 |
+| spec-analyzer | `f607e59dd56ae40936f533bc88982ab0636e2cc9` | `016a1fca8d42559a6ef283a2fbe72c357cfe0155` | 74 | `f607e59..016a1fc  main -> main` | 与 origin/main 同步，未提交变更 0 |
+| code-generator | `9e01cc09d44e7f7ddac32522442700e83b0d006b` | `41fa233c4dec0101435909ac2034433eebaa8304` | 78 | `95c89d4..41fa233  main -> main` | 与 origin/main 同步，未提交变更 0 |
+
+远端：
+- `https://gitee.com/waitforsunny/baselin_collector.git`
+- `https://gitee.com/waitforsunny/baseline_spec_analyzer.git`
+- `https://gitee.com/waitforsunny/baseline_code-generator.git`
+
+> code-generator 的推送同时带出了用户此前未推送的 `9e01cc0`（统一 clone-website Skill）。
+> 三个仓库的 AGENTS.md 都写着「不得自动提交、推送」—— 本轮的提交与推送是**用户在本轮
+> 明确指令要求**的，不是默认行为。
+
+## 8. 给下一位独立审计员
+
+**本章不预填审计结论。** 建议的复验入口：
+
+1. **候选身份**：三个仓库的 HEAD 见 §7；工作区应为干净（未提交变更 0）。
+   `git show --stat <commit>` 可看本轮逐文件改动。
+2. **不要只重跑 67 项测试**。按审计自己的要求，重点复验这五条：
+   - 被拒绝形态**不执行 SQL**：起生成工程，对被拒绝形态发真请求，确认 501 且响应无 data，
+     并在服务端日志里确认没有 SQL 执行。
+   - **错误验证不通过**：把生成的 route 改成返回硬编码数据，重跑 `--verify`，
+     确认 `liveness` 变 failed、包变 blocked、退出码非零。
+   - **异常必清理**：这条本轮**只有 finally 结构与正常路径实测**，异常注入用例未做（U-11），
+     请重点查。
+   - **证据引用闭合**：把 Spec 包复制到任意新路径，按包内每一条 `evidence/...` 引用逐个检查存在性。
+   - **最终实物哈希一致**：对代码包 `manifest.json` 的每个 `files[]` 逐个核对 bytes 与 sha256。
+3. **抽查事实绑定**：把 `database-operations.json` 的 `correlation_basis.clock_offset` 声称的偏移，
+   手工套到 `evidence/database/sql/window-1.raw.txt` 的时间戳上，检查是否真的落进
+   `evidence/network/captures.json` 对应请求的 `requested_at`/`responded_at` 区间；
+   再核对 `pagination.observations` 是否真有两页观察。
+4. **已知未完成**：§6。其中 N-1~N-5 需要客户补充，不是实现缺陷。
+
+**本轮不构成对三项目迁移的整体验收。** 真实客户目标、最终技术架构、
+客户确认的核心业务功能清单三者都不具备，因此不存在"完整实际目标交付"的结论。
+
+---
+
+*本轮修复报告结束。第一轮内容见本文件上半部分，未作任何修改。*
