@@ -400,3 +400,52 @@ $ npm test
 - 测试：`tests/shared-guards.test.mjs` 三形态下 `01`、`0001`、`-0`、`+1`、`1 `、` 1` 等 → 400 且 0 次 SQL；`1`、`-1`、`7`、`0`、`" 1 "`（外层空白由 Headers 解析去掉）通过。`npm test` 退出码 0，52 tests / 51 pass / 0 fail / 1 skip。变异：恢复 trim 判断、恢复旧正则，各使该测试失败，已恢复。
 - 重新生成（backend-only，不带 --verify）：`out-demo01-111-fw-v6`、`out-demo02-v6`、`out-demo03-v11`，结果见最终报告；demo03 get 路由与 v10 的差异仅为守卫块。
 - 风险：Spec 观察值本身若非规范整数（如 `01`）则不触发整数校验；不校验取值范围与租户是否存在；未做真库与 `--verify`。
+
+---
+
+# P1-2：iso8601_to_mysql_datetime、server_now、session 来源与写路由（2026-10-19，编码者 Claude Sonnet 5.5，用户授权）
+
+> 背景：`collector/docs/gap-fix-recommendations-2026-10-19.md` P1-2；Spec：`_downstream-trial5/demo01-112-fw`。以下为实施者自检，**未经独立审计**。
+
+## 实现（每项不超过 Spec 证据）
+
+- `iso8601_to_mysql_datetime`：只实现 Spec 观察到的 `naive_wall_clock`（带时区形态仍拒绝，原因“未实现”）。严格 `YYYY-MM-DD HH:mm:ss` + 日历校验，非法 → 400（SQL 前）；同名多值 query（两个 `createTime`）用 `getAll` 取全部，个数必须等于 Spec 绑定数，否则 501 `unsupported request shape`；按出现顺序与 SQL 占位符出现顺序一一绑定（BETWEEN 起/止，只有一个观察样本，缺口 `G5-repeated-query-*`）。`renderStatement` 现按 `statement_order` 取绑定并支持同一占位符多个独立绑定（旧 Spec 无逐语句记录时退回旧行为）。
+- `server_now`：新增 `src/lib/clock.ts`（`now()` 可替换）；每个请求取一次时刻，所有占位符共用，按 `transform_args.db_wall_clock_utc_offset_minutes`（DERIVED）格式化为数据库墙钟，毫秒尾随 0 去掉、整秒不带小数（与采集字面量同形，小数秒交给 MySQL 按列精度舍入）；不用 SQL `NOW()`；偏移缺失或 NOT_PROVEN → 拒绝。
+- `session`：架构输入新增可选 `session.user_id = { source: "request_header", header }`（`src/architecture.mjs` 校验；`templates/architecture.template.md`；`docs/architecture-session.md`）。无声明 → 拒绝，原因“架构未声明会话来源”，责任归项目组架构输入（不是“未实现”）。有声明 → 从该头读取，缺失/空/全空白/含逗号 → 400（SQL 前）；缺口 `G5-session-source-*`。
+- 写路由：逐条自动提交、不加事务；写前读取（`read_before_write_role_unknown`）无行 → 501 `absence response not observed`（NOT_PROVEN）且不执行写；其它角色的读语句拒绝；create 用 `insertId`（`insert_generated_key` OBSERVED）；update/delete 成功 `data:true`（`success_flag_constant` OBSERVED，样本数写入缺口）；body 缺字段 → 400；body 毫秒时间戳（`epoch_ms_to_mysql_datetime`，要求 `utc_offset_minutes`）非数字/非整数串 → 400，不写 NULL；缺口 `G5-write-route-*`。`--verify-session-user <值>` 仅用于验证请求。
+- 既有行为收紧：`epoch_ms_to_mysql_datetime` 缺 `utc_offset_minutes` 现在拒绝（以前默默按 0）。
+
+## 命令与结果（真实）
+
+- `npm test`：退出码 0，69 tests / 68 pass / 0 fail / 1 skip（新增 `tests/write-routes.test.mjs`，17 个用例，其中 1 个集成用例读 Run-112 Spec 包）。
+- 变异（各自使对应测试失败，已恢复）：放松 ISO 解析/日历校验、server_now 偏移改 0、去 session 守卫、去写前读取缺失行守卫、去同名多值个数校验、去“架构未声明”拒绝、body 毫秒串校验放宽、去成功标志、去 body 缺字段守卫、去读语句角色检查。
+- 生成（不带 --verify，输出 `_codegen-trial/`）：`out-demo01-112-p12-session` complete 7/9；`out-demo01-112-p12-nosession` complete 4/12（create/update/delete 因“架构未声明会话来源”被拒，时间范围 page 实现）；`out-demo02-p12` blocked 0/12（`G4-no-operation-implemented`，与此前一致）；`out-demo03-p12` complete 1/15（get 路由与 v11 逐字节相同）。
+- 本机库（MySQL 8.4.10，datadir `_localdb/data`，副本库 `cg_demo01_112_w`/`cg_demo01_112_c`，结束后已 DROP；`cg_demo01_112` 校验和 1751551573 与 45 行前后不变；mysqld 已 shutdown，general.log 已删）：
+  - `generate --verify --allow-write-verification --verify-session-user 142`（`out-demo01-112-p12-session-verify`）退出 2：install/typecheck/build 退出码均 0，server 启动；delete、create（data=3477）、三个已有 page 形态、时间范围 page 通过；get/update 用例 501，原因是验收用例顺序为 delete(3474) 在先，随后 get/update(3474) 命中已软删行 → 写前读取无行 → 501（符合设计，是验证用例顺序造成的，不是路由缺陷）。
+  - 自写驱动（脚本在会话临时目录，不入仓库）19/19：create 返回新 id、行数 +1、creator/updater=会话值、tenant_id=1、create/update_time 在请求前后 DB 墙钟区间内、birthday 与采集中同请求一致；update 字段更新且 update_time 刷新；delete deleted=1 且 updater/update_time 更新；不存在/已删 id 的 update/delete → 501 且 general log 0 条写语句；缺会话头/缺租户头/非规范租户头 → 400 且 0 条 SQL；非法 birthday → 400。general log 里的 INSERT/UPDATE 与采集的 `observed_sql` 同形（如 birthday `'2023-10-01 17:28:51.61'`）。
+  - 时间范围 page 响应（副本库只含采集时刻前的 42 行）与 Run-112 未脱敏采集 `captures.json[9]` 的响应体逐字节相同（2784 字节）；单个 createTime → 501，格式错误 → 400。
+- 比对用的是 `yudao-contact-20261008-112/evidence/evidence/network/captures.json`（未脱敏）；Spec 包内同名证据已被替换成 `<REDACTED:...>`，不能直接做字节比对。
+
+## 风险与没做的
+
+- 写路径只在本机 MySQL 8.4 单连接下验证；无并发、回滚、失败路径、目标库 8.0.32；会话头可被调用方任意声明（无认证）；`session` 仅支持 `data.user.id` 形态且只有 request_header 一种来源。
+- 时间范围起止顺序由出现顺序假定（一个样本）；带时区/T/仅日期形态一律拒绝；`server_now` 偏移是推导值（DERIVED）。
+- 批量删除、列表参数展开、前端、文件上传/导出均未做。
+- 未经独立审计。
+
+---
+
+# P1-2 独立审计（FAIL）A-P12-01～05 修补（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-p12-audit.md`。以下为实施者自检，未经重新审计。
+
+- A-P12-01：body 毫秒时间戳必须是有限安全整数，且按 Spec 偏移换算后的墙钟落在 DATETIME 范围（下界 1000-01-01 00:00:00；上界取到 9999-12-31 23:59:59.499，因为列无小数秒时 ≥.5 毫秒会进位出界），否则 400（SQL 前）；`-1` 等范围内负数合法。所有 body 字段必须是标量（数组/对象 400；null 仅在目标列确认可空时放行）。字符串字段按 `database-schema.json` 的 `varchar/char(n)` 校验长度（按码点计），取不到列长度则不校验并在 `G5-write-route-*` 写明“未校验长度，超长由数据库 STRICT 模式拒绝，表现为 500”。写入列由写语句（INSERT 列表/VALUES 位置、UPDATE SET）解析得到。
+- A-P12-02：行为不变（仍发毫秒字面量，不换 NOW()）；`G5-write-route-*` 补“列无小数秒时 MySQL 按列精度舍入，落库时间可能比数据库时钟晚至多约 1 秒（应用时钟 vs 数据库时钟 Spec 无法区分）”。
+- A-P12-03：`orderCasesForVerification`：验收用例按 只读 → POST → PUT/PATCH → DELETE 稳定排序，`verifyAgainstDatabase` 内应用；路由 501 策略未放宽。
+- A-P12-04：`G5-write-route-*` 按操作实际是否有写前读取区分措辞（create 没有）；`G5-repeated-query-*` 改为“格式非法 400；合法但起止对调按请求顺序查询（通常空结果）”。
+- A-P12-05：空白判断改为剥离 `\s`、U+00A0、U+2007、U+FEFF、零宽后为空即缺失；会话头额外要求可见 ASCII（`/^[\x21-\x7e]+$/`）：Node 按 latin1 解码头，UTF-8 NBSP（C2 A0）是 `Â `，不是空白，现在因非 ASCII 被 400。注意：Headers 只能承载 ≤U+00FF 的字符，其它 Unicode 空白无法经线上到达，由源码字符类断言覆盖（`\s` 本身已含 NBSP，故单独删 ` ` 的变异是等价变异）。
+- `npm test`：退出码 0，76 tests / 75 pass / 0 fail / 1 skip。变异（各自使对应测试失败，已恢复）：安全整数校验、范围校验、标量检查、长度检查、缺口精度句、验证排序、写前读取措辞、重复 query 措辞、会话可见 ASCII。
+- 生成（不带 --verify）：`out-demo01-112-p12b-session` complete 7/9；`out-demo01-112-p12b-nosession` complete 4/12；`out-demo02-p12b` blocked 0/12；`out-demo03-p12b` complete 1/15（get 路由与 `out-demo03-p12` 的差异只有租户头空白判断那一行）。
+- 本机库副本 `cg_demo01_112_w`：`generate --verify --allow-write-verification --verify-session-user 9001`（`out-demo01-112-p12b-session-verify`）退出 0，status complete；install/typecheck/build 退出码 0；7 个验收用例全部 passed（顺序已变为 get→page→create→update→delete），10 个被拒/未观察形态负向检查 passed；汇总 verdict 为 `partial`，仅因活性检查未执行（`missing_required: [liveness]`，未提供 `--liveness-mutate/--liveness-undo`，且探针 get(3474) 在 delete 之后已无法作为有效基线）。原始 socket（按字节解块）13/13：1e20、非整数毫秒、数组 name、超长 name、UTF-8 NBSP 会话头（C2 A0 及“1”+C2 A0）→ 400 且 general log 中该表 0 条 Execute；合法 create/update(birthday=-1)/delete 成功；不存在与已删 id → 501 且 0 条写 Execute。
+- 清理：副本库已 DROP；`cg_demo01_112` CHECKSUM TABLE 前后均为 1751551573，45 行不变；mysqld 用 `mysqladmin -uroot shutdown` 关闭，33306 无监听、进程消失；general.log、verify 目录的 node_modules 已删，`.env.local` 不存在。
+- 风险：活性检查仍未对写路径验证；时间戳上界 .499 的取舍；会话头可见 ASCII 规则对真实会话 id 含空格/非 ASCII 的系统会过严；null 仅在列声明可空时放行，其余 null 一律 400（比旧行为更严）；未经独立审计。

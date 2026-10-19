@@ -90,6 +90,19 @@ export function loadArchitecture(path) {
     }
   }
 
+  // 会话来源（可选）：写操作里 `session` 来源的参数（如 updater = 会话用户 id）从哪里来。
+  // 没有声明就是 null，凡绑定含 session 来源的操作会被拒绝（"架构未声明会话来源"）。
+  let session = null;
+  if (raw.session !== undefined && raw.session !== null) {
+    const userId = raw.session.user_id;
+    if (!userId || userId.source !== "request_header") {
+      fail('session.user_id.source 目前只支持 "request_header"');
+    }
+    const header = requireString(userId.header, "session.user_id.header");
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(header)) fail(`session.user_id.header 不是合法的 HTTP 头名：${JSON.stringify(header)}`);
+    session = { user_id: { source: "request_header", header } };
+  }
+
   return {
     schema: ARCHITECTURE_SCHEMA,
     architecture_path: absolute,
@@ -111,6 +124,7 @@ export function loadArchitecture(path) {
       migrations_allowed: database.migrations_allowed === true,
     },
     frontend: frontend ? { framework: requireString(frontend.framework, "frontend.framework"), route_path: typeof frontend.route_path === "string" ? frontend.route_path : "/" } : null,
+    session,
     package_manager: typeof raw.package_manager === "string" ? raw.package_manager : "npm",
     notes: typeof raw.notes === "string" ? raw.notes : null,
   };

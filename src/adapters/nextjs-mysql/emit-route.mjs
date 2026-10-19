@@ -22,6 +22,8 @@ export const SUPPORTED_REQUEST_TRANSFORMS = new Set([
   "like_prefix",
   "like_suffix",
   "epoch_ms_to_mysql_datetime",
+  "iso8601_to_mysql_datetime",
+  "server_now",
   "page_offset",
 ]);
 
@@ -89,19 +91,12 @@ function applyRequestTransform(raw, binding) {
   return raw;
 }
 
-function requestExpression(binding) {
-  switch (binding.source) {
-    case "query":
-      return applyRequestTransform(`url.searchParams.get(${JSON.stringify(binding.source_path)})`, binding);
-    case "header":
-      return applyRequestTransform(`request.headers.get(${JSON.stringify(binding.source_path)})`, binding);
-    case "body":
-      // body 的值在 TS 里是 unknown，必须显式收敛到驱动接受的绑定类型 ——
-      // 直接传 unknown 会在 tsc 下失败（这是实际验证抓到过的那类错误）。
-      return applyRequestTransform(`(body[${JSON.stringify(binding.source_path)}] as BindValue)`, binding);
-    default:
-      return null;
-  }
+function hasDbWallClockOffset(transformArgs) {
+  const offset = transformArgs?.db_wall_clock_utc_offset_minutes;
+  return (
+    transformArgs?.utc_offset_evidence_level !== "NOT_PROVEN" &&
+    offset !== null && offset !== undefined && offset !== "" && Number.isFinite(Number(offset))
+  );
 }
 
 function hasUtcOffset(transformArgs) {
@@ -127,8 +122,9 @@ function readColumn(rowExpression, column, transform, transformArgs = null) {
  * 检查一个操作是否可以生成。返回拒绝理由列表；空数组表示可生成。
  * @param {object} operation database-operations 里的操作
  * @param {object} [api] 对应的 api-operations 条目（用于二进制响应判断）
+ * @param {{ sessionUserHeader?: string | null }} [context] 架构输入声明的会话来源（没有声明就是 null）
  */
-export function refusalReasons(operation, api = null) {
+export function refusalReasons(operation, api = null, context = {}) {
   const reasons = [];
   const binary = api?.response?.binary ?? null;
   if (binary && binary.cell_contract?.evidence_level !== "OBSERVED") {
@@ -143,7 +139,25 @@ export function refusalReasons(operation, api = null) {
     if (binding.transform && !SUPPORTED_REQUEST_TRANSFORMS.has(binding.transform)) {
       reasons.push(`请求侧 transform 未实现：${binding.transform}`);
     }
-    if (!["query", "header", "body"].includes(binding.source) && binding.transform !== "page_offset") {
+    if (binding.transform === "iso8601_to_mysql_datetime" && binding.transform_args?.naive_wall_clock !== true) {
+      reasons.push("请求侧 transform 未实现：iso8601_to_mysql_datetime 的带时区形态（仅实现 Spec 观察到的 naive_wall_clock 墙钟原样）");
+    }
+    if (binding.transform === "epoch_ms_to_mysql_datetime" && !hasUtcOffset(binding.transform_args)) {
+      reasons.push(`绑定 ${binding.source}:${binding.source_path} 缺 utc_offset_minutes：不得假设服务器进程时区，拒绝生成`);
+    }
+    if (binding.source === "server") {
+      if (binding.transform !== "server_now") {
+        reasons.push(`参数来源未实现：server（transform ${binding.transform ?? "无"}）`);
+      } else if (!hasDbWallClockOffset(binding.transform_args)) {
+        reasons.push("server_now 缺 db_wall_clock_utc_offset_minutes（NOT_PROVEN）：不得假设数据库/服务器时区，拒绝生成");
+      }
+    } else if (binding.source === "session") {
+      if (!context.sessionUserHeader) {
+        reasons.push(`架构未声明会话来源（session.user_id）：绑定 ${binding.source_path} 需要会话用户，不补默认身份`);
+      } else if (!/(^|\.)user\.id$/.test(String(binding.source_path))) {
+        reasons.push(`会话属性 ${binding.source_path} 的来源未实现（架构只声明了 user_id）`);
+      }
+    } else if (!["query", "header", "body"].includes(binding.source) && binding.transform !== "page_offset") {
       reasons.push(`参数来源未实现：${binding.source}`);
     }
   }
@@ -157,6 +171,15 @@ export function refusalReasons(operation, api = null) {
       );
     }
   }
+  const statementsList = operation.statements ?? [];
+  const isWriteSql = (statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? "");
+  if (statementsList.some(isWriteSql)) {
+    for (const statement of statementsList.filter((entry) => !isWriteSql(entry))) {
+      if (statement.role !== "read_before_write_role_unknown") {
+        reasons.push(`写操作里读语句 #${statement.order} 的角色 ${statement.role ?? "未知"} 的组装形态未实现`);
+      }
+    }
+  }
   if ((operation.ambiguous_parameter_bindings ?? []).length > 0) {
     reasons.push("存在未消解的参数绑定歧义（ambiguous_parameter_bindings）");
   }
@@ -166,11 +189,130 @@ export function refusalReasons(operation, api = null) {
   return [...new Set(reasons)];
 }
 
-function renderStatement(statement, bindingsBySlot, routeLabel) {
+/** 把 JSON 字符串字面量安全地变成 TS 变量名片段。 */
+function identifier(text) {
+  return String(text).replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "x";
+}
+
+/**
+ * 一个操作的渲染上下文：把需要"先算、先校验、再进 SQL"的绑定（时间转换、同名多值 query、server_now）
+ * 登记到 prelude，保证所有校验都在任何 SQL 之前。
+ */
+function makeRenderContext(operation, { sessionUserHeader = null } = {}) {
+  const bindings = operation.parameter_bindings ?? [];
+  // 同名多值 query：同一条语句里同一个 query 参数绑定了不止一次（如时间范围的起止两个 createTime）。
+  const arrayCounts = new Map();
+  const perStatement = new Map();
+  for (const binding of bindings) {
+    if (binding.source !== "query") continue;
+    const key = `${binding.statement_order ?? "any"}\u0000${binding.source_path}`;
+    perStatement.set(key, (perStatement.get(key) ?? 0) + 1);
+  }
+  for (const [key, count] of perStatement) {
+    const path = key.split("\u0000")[1];
+    if (count > 1) arrayCounts.set(path, Math.max(arrayCounts.get(path) ?? 0, count));
+  }
+  return {
+    sessionUserHeader,
+    arrayCounts,
+    precomputed: new Map(),
+    validations: [],
+    clock: new Map(),
+    uses: { clock: false, naive: false, epoch: false },
+    nextId: 0,
+  };
+}
+
+function arrayVariable(path) {
+  return `q_${identifier(path)}`;
+}
+
+/** 绑定的取值表达式。需要校验/先算的绑定返回预先登记好的变量名。 */
+function bindingExpression(binding, index, ctx) {
+  if (binding.transform === "server_now") {
+    const offset = Number(binding.transform_args.db_wall_clock_utc_offset_minutes);
+    const name = `serverNow_${offset < 0 ? "m" : ""}${Math.abs(offset)}`;
+    if (!ctx.clock.has(name)) ctx.clock.set(name, offset);
+    ctx.uses.clock = true;
+    return name;
+  }
+  if (binding.source === "session") {
+    return `request.headers.get(${JSON.stringify(ctx.sessionUserHeader)})`;
+  }
+  const isArray = binding.source === "query" && ctx.arrayCounts.has(binding.source_path);
+  const raw = isArray
+    ? `${arrayVariable(binding.source_path)}[${index}]`
+    : binding.source === "query"
+      ? `url.searchParams.get(${JSON.stringify(binding.source_path)})`
+      : binding.source === "header"
+        ? `request.headers.get(${JSON.stringify(binding.source_path)})`
+        : binding.source === "body"
+          ? `(body[${JSON.stringify(binding.source_path)}] as BindValue)`
+          : null;
+  if (raw === null) return null;
+  if (binding.transform === "iso8601_to_mysql_datetime" || (binding.transform === "epoch_ms_to_mysql_datetime" && binding.source === "body")) {
+    const key = `${binding.source}:${binding.source_path}:${index}:${binding.transform}`;
+    if (!ctx.precomputed.has(key)) {
+      const name = `dt${ctx.nextId++}_${identifier(binding.source_path)}`;
+      ctx.precomputed.set(key, name);
+      if (binding.transform === "iso8601_to_mysql_datetime") {
+        ctx.uses.naive = true;
+        ctx.validations.push(
+          `    const ${name} = parseNaiveDatetime(${raw});`,
+          `    if (${name} === null) {`,
+          `      return Response.json({ error: "invalid datetime parameter", parameter: ${JSON.stringify(binding.source_path)}, expected: "YYYY-MM-DD HH:mm:ss" }, { status: 400 });`,
+          `    }`,
+        );
+      } else {
+        ctx.uses.epoch = true;
+        const offset = Number(binding.transform_args.utc_offset_minutes);
+        ctx.validations.push(
+          `    const ${name} = epochMsToMysqlDatetime(${raw}, ${offset});`,
+          `    if (${name} === null) {`,
+          `      return Response.json({ error: "invalid body field", field: ${JSON.stringify(binding.source_path)}, expected: "epoch milliseconds" }, { status: 400 });`,
+          `    }`,
+        );
+      }
+    }
+    return ctx.precomputed.get(key);
+  }
+  return applyRequestTransform(raw, binding);
+}
+
+function renderStatement(statement, operation, routeLabel, ctx) {
   const args = [];
   let unresolved = null;
+  let unresolvedReason = null;
+  const all = operation.parameter_bindings ?? [];
+  const mine = all.filter((binding) => binding.statement_order === undefined || binding.statement_order === statement.order);
+  // 该语句里每个占位符的出现次数（同一个占位符出现多次、且各自有独立绑定时按出现顺序一一对应）。
+  const occurrences = new Map();
+  replaceNamedSqlParameters(statement.parameterized_sql, (name) => {
+    occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+    return "?";
+  });
+  const seen = new Map();
   const sql = replaceNamedSqlParameters(statement.parameterized_sql, (name) => {
-    const binding = bindingsBySlot.get(name);
+    const occurrence = seen.get(name) ?? 0;
+    seen.set(name, occurrence + 1);
+    let queue = mine.filter((binding) => binding.placeholder === name);
+    if (queue.length === 0) {
+      // 旧 Spec 的绑定可能没有逐语句记录：退回按占位符取（旧行为：同名取最后一个）。
+      const fallback = all.filter((binding) => binding.placeholder === name);
+      queue = fallback.length > 0 ? [fallback[fallback.length - 1]] : [];
+    }
+    let binding = queue[0];
+    let index = 0;
+    const arrayed = binding?.source === "query" && ctx.arrayCounts.has(binding.source_path);
+    if (arrayed) {
+      if (queue.length !== occurrences.get(name)) {
+        unresolved = name;
+        unresolvedReason = `同名多值 query 参数 ${binding.source_path} 的绑定数（${queue.length}）与占位符 :${name} 在 SQL 中的出现数（${occurrences.get(name)}）不一致`;
+        return "?";
+      }
+      binding = queue[occurrence];
+      index = occurrence;
+    }
     // LIMIT/OFFSET 必须绑定预先算好的数字，不能把原始查询串交给 mysql2。
     if (binding?.transform === "page_offset") {
       args.push("offset");
@@ -180,7 +322,7 @@ function renderStatement(statement, bindingsBySlot, routeLabel) {
       args.push("pageSize");
       return "?";
     }
-    const expression = binding ? requestExpression(binding) : null;
+    const expression = binding ? bindingExpression(binding, index, ctx) : null;
     if (expression === null) {
       unresolved = name;
       return "?";
@@ -188,7 +330,7 @@ function renderStatement(statement, bindingsBySlot, routeLabel) {
     args.push(expression);
     return "?";
   });
-  return { sql, args, unresolved, label: routeLabel };
+  return { sql, args, unresolved, unresolvedReason, label: routeLabel };
 }
 
 function responsePlan(operation) {
@@ -252,6 +394,94 @@ function objectReadPlan(operation) {
   return { reasons: [...new Set(reasons)], fields };
 }
 
+/** 顶层逗号切分（尊重引号与括号）。 */
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quote) {
+      if (character === "\\") index += 1;
+      else if (character === quote) quote = null;
+      continue;
+    }
+    if (character === "'" || character === '"' || character === "`") quote = character;
+    else if (character === "(") depth += 1;
+    else if (character === ")") depth -= 1;
+    else if (character === "," && depth === 0) {
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.map((part) => part.trim());
+}
+
+/** 写语句里 `:占位符` 对应的 表.列（INSERT 的列表/VALUES 位置，UPDATE 的 SET col = :x）。解析不了的占位符不出现在结果里。 */
+export function placeholderColumns(sql) {
+  const result = new Map();
+  const unquote = (name) => name.replace(/`/g, "").trim().toLowerCase();
+  const insert = /^\s*INSERT\s+INTO\s+`?(\w+)`?\s*\(([^)]*)\)\s*VALUES\s*\((.*)\)\s*;?\s*$/is.exec(sql);
+  if (insert) {
+    const columns = splitTopLevel(insert[2]).map(unquote);
+    splitTopLevel(insert[3]).forEach((value, index) => {
+      const match = /^:([A-Za-z_][A-Za-z0-9_]*)$/.exec(value);
+      if (match && columns[index]) result.set(match[1], { table: insert[1].toLowerCase(), column: columns[index] });
+    });
+    return result;
+  }
+  const update = /^\s*UPDATE\s+`?(\w+)`?\s+SET\s+(.*?)\s+WHERE\s/is.exec(sql);
+  if (update) {
+    for (const assignment of splitTopLevel(update[2])) {
+      const match = /^`?(\w+)`?\s*=\s*:([A-Za-z_][A-Za-z0-9_]*)$/.exec(assignment);
+      if (match) result.set(match[2], { table: update[1].toLowerCase(), column: match[1].toLowerCase() });
+    }
+  }
+  return result;
+}
+
+/**
+ * 每个 body 字段对应的列信息（来自写语句 + database-schema 的列声明）。
+ * columnSchema: Map<"table.column", { data_type, not_null }>。
+ * 返回 Map<path, { column, length|null, nullable, checked }>：
+ *   length —— varchar/char(n) 的 n；checked —— 能确定"不需要长度校验"或已有长度（用于缺口披露 unchecked）。
+ */
+export function bodyFieldPlan(operation, columnSchema = new Map()) {
+  const bodyBindings = (operation.parameter_bindings ?? []).filter((binding) => binding.source === "body");
+  const plan = new Map();
+  for (const binding of bodyBindings) {
+    if (!plan.has(binding.source_path)) plan.set(binding.source_path, { columns: [] });
+  }
+  for (const statement of operation.statements ?? []) {
+    const mapping = placeholderColumns(statement.parameterized_sql ?? "");
+    for (const binding of bodyBindings) {
+      const target = mapping.get(binding.placeholder);
+      if (target) plan.get(binding.source_path).columns.push(target);
+    }
+  }
+  const result = new Map();
+  for (const [path, { columns }] of plan) {
+    const declarations = columns.map(({ table, column }) => columnSchema.get(`${table}.${column}`) ?? null);
+    const lengths = declarations
+      .map((declaration) => /^(?:var)?char\((\d+)\)$/i.exec(String(declaration?.data_type ?? "").trim()))
+      .filter(Boolean)
+      .map((match) => Number(match[1]));
+    const textLike = declarations.some((declaration) => /char|text|blob|binary/i.test(String(declaration?.data_type ?? "")));
+    const resolved = columns.length > 0 && declarations.every(Boolean);
+    result.set(path, {
+      columns,
+      length: lengths.length > 0 ? Math.min(...lengths) : null,
+      // 只有所有目标列都已知且都声明 NOT NULL=false 才允许 null
+      nullable: resolved && declarations.every((declaration) => declaration.not_null === false),
+      // 写入某列但列声明取不到，或是文本列却取不到长度 → 长度未校验（只出现在 WHERE 里的字段不入库，不算）
+      lengthUnchecked: columns.length > 0 && (!resolved || (textLike && lengths.length === 0)),
+    });
+  }
+  return result;
+}
+
 /** 规范整数：无前导零、无 "+"、无 "-0"。观察值判定与请求校验共用本模式。 */
 const CANONICAL_INTEGER = /^(0|-?[1-9]\d*)$/;
 
@@ -268,23 +498,88 @@ export function headerGuardRules(operation) {
   });
 }
 
+const HELPERS = {
+  clock: `// 把时刻格式化成数据库墙钟字面量（UTC + offsetMinutes）。毫秒不足三位时去掉尾随 0、整秒不带小数，
+// 与采集到的 SQL 字面量同形；小数秒交给 MySQL 按列精度处理，这里不自行舍入。
+function formatMysqlWallClock(epochMs: number, offsetMinutes: number): string {
+  const d = new Date(epochMs + offsetMinutes * 60000);
+  const p = (n: number, width = 2) => String(n).padStart(width, "0");
+  const ms = d.getUTCMilliseconds();
+  const fraction = ms === 0 ? "" : \`.\${p(ms, 3).replace(/0+$/, "")}\`;
+  return \`\${d.getUTCFullYear()}-\${p(d.getUTCMonth() + 1)}-\${p(d.getUTCDate())} \${p(d.getUTCHours())}:\${p(d.getUTCMinutes())}:\${p(d.getUTCSeconds())}\${fraction}\`;
+}
+`,
+  naive: `// 严格解析 "YYYY-MM-DD HH:mm:ss"（不带时区的墙钟，原样交给数据库）；日历上不存在的时间返回 null。
+function parseNaiveDatetime(raw: string | null): string | null {
+  const match = /^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})$/.exec(raw ?? "");
+  if (!match) return null;
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+  const t = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    t.getUTCFullYear() !== year || t.getUTCMonth() !== month - 1 || t.getUTCDate() !== day ||
+    t.getUTCHours() !== hour || t.getUTCMinutes() !== minute || t.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return raw;
+}
+`,
+  epoch: `// 请求体里的毫秒时间戳 → 数据库墙钟字面量。必须是有限的安全整数（数字，或十进制整数字符串），
+// 且按 Spec 偏移换算后的墙钟落在 MySQL DATETIME 可表示范围（1000-01-01 00:00:00 ~ 9999-12-31 23:59:59）内；
+// 其它形态返回 null（调用方 400，SQL 之前）。
+function epochMsToMysqlDatetime(value: unknown, offsetMinutes: number): string | null {
+  const ms =
+    typeof value === "number" ? value : typeof value === "string" && /^-?\\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(ms)) return null;
+  const wall = ms + offsetMinutes * 60000;
+  // 上界留出 .499：列没有小数秒时 MySQL 会把 ≥ .5 的毫秒进位，9999-12-31 23:59:59.5 进位后超出范围。
+  if (wall < Date.UTC(1000, 0, 1) || wall > Date.UTC(9999, 11, 31, 23, 59, 59, 499)) return null;
+  return formatMysqlWallClock(ms, offsetMinutes);
+}
+`,
+};
+
+function helperSource(uses) {
+  // epoch 依赖 formatMysqlWallClock，所以 clock 的格式化函数在 epoch/clock 任一用到时都要有。
+  const parts = [];
+  if (uses.clock || uses.epoch) parts.push(HELPERS.clock);
+  if (uses.naive) parts.push(HELPERS.naive);
+  if (uses.epoch) parts.push(HELPERS.epoch);
+  return parts.length > 0 ? `\n${parts.join("\n")}` : "";
+}
+
+/**
+ * 缺失行时的响应 Spec 没有观察（behavior_limits.no_absence_response_observed，NOT_PROVEN）。
+ * 不编造"对象不存在"的业务体：返回 501 + 明确的"契约未观察"，与未观察请求形态的处理一致。
+ */
+function pushAbsenceCheck(lines, rowsVariable) {
+  lines.push(`    if (${rowsVariable}.length === 0) {`);
+  lines.push(`      return Response.json(`);
+  lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec has no observation of the response when no row matches" },`);
+  lines.push(`        { status: 501 },`);
+  lines.push(`      );`);
+  lines.push(`    }`);
+}
+
 /**
  * 生成一个 Route Handler 文件。
  * @returns {{ source: string, refused: Array }}
  */
-export function emitRouteFile({ method, operations, apiById, refusedOperations = [] }) {
+export function emitRouteFile({ method, operations, apiById, refusedOperations = [], session = null, columnSchema = new Map() }) {
   const bodies = [];
   const refused = [];
+  const sessionUserHeader = session?.user_id?.source === "request_header" ? session.user_id.header : null;
+  const uses = { clock: false, naive: false, epoch: false };
 
   for (const operation of operations) {
-    const reasons = refusalReasons(operation, apiById.get(operation.operation_id));
+    const reasons = refusalReasons(operation, apiById.get(operation.operation_id), { sessionUserHeader });
     if (reasons.length > 0) {
       refused.push({ operation_id: operation.operation_id, reasons });
       continue;
     }
     const api = apiById.get(operation.operation_id);
     const routeLabel = `${method} ${api?.path_template ?? ""} (${operation.operation_id})`;
-    const bindingsBySlot = new Map((operation.parameter_bindings ?? []).map((binding) => [binding.placeholder, binding]));
+    const ctx = makeRenderContext(operation, { sessionUserHeader });
     const statements = operation.statements ?? [];
     const lines = [];
 
@@ -322,17 +617,27 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     // header 绑定（所有形态共用）：Spec 只说明 header 值被观察到（header / 会话派生 / 常量 无法区分），
     // 所以按请求头取值，绝不当成常量；缺失时在执行任何 SQL 之前返回 400，
     // 而不是把 NULL 绑进 WHERE 后得到看似正常的成功信封（"没有这行/total:0"）。
-    for (const { name: headerName, integerLike } of headerGuardRules(operation)) {
-      // 缺失、空、全空白一律视为缺失（trim 仅用于判空）；含逗号视为多值（Fetch 的 Headers#get 会把同名多个 header 拼成 "1, 2"）。
+    const guardRules = headerGuardRules(operation);
+    if ((operation.parameter_bindings ?? []).some((binding) => binding.source === "session") && !guardRules.some((rule) => rule.name === sessionUserHeader)) {
+      // 会话用户来自架构声明的请求头：Spec 对会话值没有可用观察值，所以只用缺失/空/多值/可见 ASCII 规则。
+      guardRules.push({ name: sessionUserHeader, integerLike: false, visibleAscii: true });
+    }
+    for (const { name: headerName, integerLike, visibleAscii } of guardRules) {
+      // 缺失、空、全空白（含 U+00A0/U+2007/U+FEFF/零宽字符）一律视为缺失；含逗号视为多值
+      // （Fetch 的 Headers#get 会把同名多个 header 拼成 "1, 2"）。
       // 若 Spec 里该 header 的**全部**观察值都是规范整数形态，再要求请求值整串是规范整数 ——
-      // 否则 `1abc`、`01` 会被 bigint 列悄悄转成 1。
-      // 守卫判断的是**送进 SQL 的那个原值**，不做 trim：HTTP 解析已去掉外层空白，
-      // 而 U+00A0 等会被 trim 吃掉的字符若放行，原值进 SQL 后 MySQL 仍会当成 1。
-      // 这只是形态校验，不证明头值就是正确的租户。
+      // 否则 `1abc`、`01` 会被 bigint 列悄悄转成 1。会话头没有可用观察值，改为只允许可见 ASCII：
+      // HTTP 头在 Node 里按 latin1 解码，UTF-8 的 NBSP（C2 A0）会变成 "Â "，不是空白也不该写进 creator/updater。
+      // 守卫判断的是**送进 SQL 的那个原值**，不做 trim。这只是形态校验，不证明头值就是正确的租户/用户。
       const variable = "headerValue";
-      const conditions = [`${variable}.trim() === ""`, `${variable}.includes(",")`];
+      const conditions = [`${variable}.replace(/[\\s\\u00a0\\u2007\\ufeff\\u200b-\\u200d\\u2060]/g, "") === ""`, `${variable}.includes(",")`];
       if (integerLike) conditions.push(`!${CANONICAL_INTEGER.toString()}.test(${variable})`);
-      const reason = integerLike ? "header is missing, empty, multi-valued or not integer-like" : "header is missing, empty or multi-valued";
+      if (visibleAscii) conditions.push(`!/^[\\x21-\\x7e]+$/.test(${variable})`);
+      const reason = integerLike
+        ? "header is missing, empty, multi-valued or not integer-like"
+        : visibleAscii
+          ? "header is missing, empty, multi-valued or not visible ASCII"
+          : "header is missing, empty or multi-valued";
       lines.push(`    {`);
       lines.push(`      const ${variable} = request.headers.get(${JSON.stringify(headerName)}) ?? "";`);
       lines.push(`      if (${conditions.join(" || ")}) {`);
@@ -343,15 +648,59 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
 
     const readIndexByOrder = new Map();
     const writeIndexByOrder = new Map();
-    statements.forEach((statement, index) => {
-      const rendered = renderStatement(statement, bindingsBySlot, routeLabel);
+    const renderedStatements = statements.map((statement, index) => ({
+      statement,
+      index,
+      rendered: renderStatement(statement, operation, routeLabel, ctx),
+    }));
+    for (const { rendered } of renderedStatements) {
       if (rendered.unresolved) {
         refused.push({
           operation_id: operation.operation_id,
-          reasons: [`SQL 里的占位符 :${rendered.unresolved} 在 Spec 的 parameter_bindings 中没有对应绑定`],
+          reasons: [rendered.unresolvedReason ?? `SQL 里的占位符 :${rendered.unresolved} 在 Spec 的 parameter_bindings 中没有对应绑定`],
         });
-        return;
       }
+    }
+    if (refused.some((entry) => entry.operation_id === operation.operation_id)) continue;
+
+    // ---- 所有校验与"先算"的值都在任何 SQL 之前 ----
+    const fieldPlan = bodyFieldPlan(operation, columnSchema);
+    for (const [path, info] of fieldPlan) {
+      const access = `body[${JSON.stringify(path)}]`;
+      lines.push(`    if (${access} === undefined) {`);
+      lines.push(`      return Response.json({ error: "missing body field", field: ${JSON.stringify(path)} }, { status: 400 });`);
+      lines.push(`    }`);
+      // 期望标量：数组/对象不得让驱动收成 JSON 文本入库。null 只有在目标列确认可空时才放行。
+      const scalar = `typeof ${access} !== "string" && typeof ${access} !== "number" && typeof ${access} !== "boolean"`;
+      lines.push(`    if (${scalar}${info.nullable ? ` && ${access} !== null` : ""}) {`);
+      lines.push(`      return Response.json({ error: "invalid body field", field: ${JSON.stringify(path)}, reason: "expected a scalar (string, number or boolean)" }, { status: 400 });`);
+      lines.push(`    }`);
+      if (info.length !== null) {
+        lines.push(`    if (typeof ${access} === "string" && [...${access}].length > ${info.length}) {`);
+        lines.push(`      return Response.json({ error: "invalid body field", field: ${JSON.stringify(path)}, reason: ${JSON.stringify(`exceeds column length ${info.length}`)} }, { status: 400 });`);
+        lines.push(`    }`);
+      }
+    }
+    for (const [path, count] of ctx.arrayCounts) {
+      const variable = arrayVariable(path);
+      lines.push(`    const ${variable} = url.searchParams.getAll(${JSON.stringify(path)});`);
+      lines.push(`    if (${variable}.length !== ${count}) {`);
+      lines.push(
+        `      return Response.json({ error: "unsupported request shape", reason: ${JSON.stringify(`query parameter ${path} was observed with exactly ${count} values`)} + \`; got \${${variable}.length}\` }, { status: 501 });`,
+      );
+      lines.push(`    }`);
+    }
+    lines.push(...ctx.validations);
+    for (const [name, offset] of ctx.clock) {
+      // 同一请求内所有 server_now 占位符用同一个时刻。
+      lines.push(`    const ${name} = formatMysqlWallClock(now().getTime(), ${offset});`);
+    }
+    uses.clock ||= ctx.uses.clock;
+    uses.naive ||= ctx.uses.naive;
+    uses.epoch ||= ctx.uses.epoch;
+
+    const hasWrite = statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql));
+    for (const { statement, index, rendered } of renderedStatements) {
       const isWrite = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql);
       if (isWrite) {
         lines.push(`    const write${index} = await runWrite(`);
@@ -367,9 +716,12 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         lines.push(`      ${JSON.stringify(routeLabel)},`);
         lines.push(`    );`);
         readIndexByOrder.set(statement.order, index);
+        if (hasWrite) {
+          // 写之前的 SELECT（角色未证明）没有返回行时不执行写语句，也不假装成功。
+          pushAbsenceCheck(lines, `rows${index}`);
+        }
       }
-    });
-    if (refused.some((entry) => entry.operation_id === operation.operation_id)) continue;
+    }
 
     const { dataPath, rowMappings, totalSource } = responsePlan(operation);
     // 被证明的 insert_generated_key：响应 data 就是这条 INSERT 生成的主键。
@@ -379,16 +731,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     const rootOrder = operation.result_assembly?.root_statement_order ?? 0;
     const rootRows = `rows${readIndexByOrder.get(rootOrder) ?? 0}`;
 
-    if (objectRead) {
-      // 缺失行时的响应 Spec 没有观察（behavior_limits.no_absence_response_observed，NOT_PROVEN）。
-      // 不编造"对象不存在"的业务体：返回 501 + 明确的"契约未观察"，与未观察请求形态的处理一致。
-      lines.push(`    if (${rootRows}.length === 0) {`);
-      lines.push(`      return Response.json(`);
-      lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec has no observation of the response when no row matches" },`);
-      lines.push(`        { status: 501 },`);
-      lines.push(`      );`);
-      lines.push(`    }`);
-    }
+    if (objectRead) pushAbsenceCheck(lines, rootRows);
 
     lines.push(`    return Response.json({`);
     // 信封常量（code/msg）来自观察到的样本，逐字写出。
@@ -409,7 +752,15 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       bodies.push({ operation, api, body: lines.join("\n") });
       continue;
     }
-    if (dataPath === "data.list") {
+    const successFlag = hasWrite
+      ? (operation.response_derived_mappings ?? []).find(
+          (mapping) => mapping.source === "success_flag_constant" && mapping.evidence_level === "OBSERVED" && mapping.target_json_path === "data",
+        )
+      : null;
+    if (successFlag) {
+      // 成功标志是 Spec 观察到的常量（样本数见缺口说明），不是数据库列的值。
+      lines.push(`      data: ${JSON.stringify(successFlag.value)},`);
+    } else if (dataPath === "data.list") {
       const totalIndex = totalSource ? readIndexByOrder.get(totalSource.statement_order) : null;
       lines.push(`      data: {`);
       if (totalIndex !== null && totalIndex !== undefined) {
@@ -516,7 +867,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
 // 每条 SQL、每个参数绑定、每个响应字段都来自 Spec 的证据；不要手改本文件 ——
 // 需要修改请改 Spec 并重新生成。
 import { runQuery, runWrite, type BindValue } from "@/lib/db";
-
+${uses.clock ? 'import { now } from "@/lib/clock";\n' : ""}${helperSource(uses)}
 export const dynamic = "force-dynamic";
 
 export async function ${method}(request: Request) {

@@ -322,6 +322,19 @@ async function verifyFrontendRender({ base, routePath, componentsSpec, frontend,
   }
 }
 
+const METHOD_RANK = { GET: 0, HEAD: 0, OPTIONS: 0, POST: 1, PUT: 2, PATCH: 2, DELETE: 3 };
+
+/**
+ * 验收用例的执行顺序：只读 → create(POST) → update(PUT/PATCH) → delete(DELETE)，同类保持原相对顺序（稳定）。
+ * 用例都打在同一张库上；Spec 文件顺序里 delete 可能排在依赖同一行的 get/update 之前，
+ * 软删之后那行对读/改就是“不存在”（路由对此返回 501，是设计内的策略），
+ * 不能把顺序造成的 501 记成验收失败。路由的 501 策略不因此放宽。
+ */
+export function orderCasesForVerification(cases) {
+  const rank = (testCase) => METHOD_RANK[String(testCase.input?.method ?? "GET").toUpperCase()] ?? 1;
+  return cases.map((testCase, index) => ({ testCase, index })).sort((a, b) => rank(a.testCase) - rank(b.testCase) || a.index - b.index).map(({ testCase }) => testCase);
+}
+
 /**
  * 起真服务，按验收用例打真请求，跑负向断言，并做「改数据 → 响应跟着变」的活性检查。
  */
@@ -340,6 +353,7 @@ export async function verifyAgainstDatabase({
   componentsSpec = null,
 }) {
   const results = { server: null, requests: [], refused_shape_checks: [], liveness: null, frontend_render: null };
+  cases = orderCasesForVerification(cases);
   const server = spawn(packageManager, ["run", "start", "--", "--port", String(port)], {
     cwd: projectDir,
     env: { ...process.env, ...env, PORT: String(port) },

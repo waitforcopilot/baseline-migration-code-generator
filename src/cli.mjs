@@ -33,6 +33,7 @@ const USAGE = `用法：
                           [--db-host <h> --db-port <p> --db-user <u> --db-password <p> --db-name <n>]
                           [--liveness-mutate "<cmd>" --liveness-undo "<cmd>" --liveness-path <a.b[,c.d]>]
                           [--allow-write-verification]   # 允许执行写用例（会真的写测试库）
+                          [--verify-session-user <值>]    # 架构声明了 session 来源时，验证请求带的会话头取值
   code-generator inspect --spec <spec-package>
   code-generator adapters
 `;
@@ -112,11 +113,17 @@ async function main(argv) {
       validation.build = installAndBuild({ projectDir, packageManager: architecture.package_manager });
       validation.note = "已执行真实安装、类型检查与生产构建。";
       if (validation.build.verdict === "passed") {
+        const sessionUser = flag(rest, "--verify-session-user");
+        const sessionHeader = architecture.session?.user_id?.header ?? null;
+        const withSession = (testCase) =>
+          sessionHeader && sessionUser !== undefined
+            ? { ...testCase, input: { ...testCase.input, headers: [...(testCase.input.headers ?? []), { name: sessionHeader, value: sessionUser }] } }
+            : testCase;
         const cases = input.acceptanceCases.filter(
           (testCase) =>
             testCase.kind === "api_operation" &&
             implementationMap.implemented.some((entry) => testCase.case_id === `api-${entry.operation_id}`),
-        );
+        ).map(withSession);
         // 样本按用例带上，供响应形状断言使用（F-2）。
         const samplesByCase = new Map();
         for (const testCase of cases) {

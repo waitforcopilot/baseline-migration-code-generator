@@ -9,9 +9,10 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { emitRouteFile, headerGuardRules, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
 import {
+  CLOCK_MODULE,
   ENV_EXAMPLE,
   NEXT_CONFIG,
   NEXT_ENV_D_TS,
@@ -90,6 +91,16 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
     refused.push({ operation_id: api.operation_id, reasons: ["Spec 没有该操作的数据库契约，无法生成会真正查库的实现"] });
   }
 
+  // 列声明（database-schema）：用来校验 body 字符串字段的长度。没有则不校验，并在 G5-write-route 缺口里写明。
+  const columnSchema = new Map();
+  if (input.has("spec/database-schema.json")) {
+    for (const table of input.readJson("spec/database-schema.json").tables ?? []) {
+      for (const column of table.column_declarations ?? []) {
+        columnSchema.set(`${String(table.table_name).toLowerCase()}.${String(column.column_name).toLowerCase()}`, column);
+      }
+    }
+  }
+
   // ---- 生成工程 ----
   const implemented = [];
   const projectName = `generated-backend`;
@@ -97,6 +108,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
   writer.writeFile("project/tsconfig.json", TSCONFIG, "TypeScript 配置");
   writer.writeFile("project/next.config.ts", NEXT_CONFIG, "Next.js 配置（明确不做反向代理）");
   writer.writeFile("project/next-env.d.ts", NEXT_ENV_D_TS, "Next 类型引用");
+  writer.writeFile("project/src/lib/clock.ts", CLOCK_MODULE, "服务器时钟（server_now 的唯一来源，可在测试中替换）");
   writer.writeFile("project/src/lib/db.ts", dbModule(architecture.database.env_var_names), "数据库连接与查询执行");
   writer.writeFile("project/.env.example", ENV_EXAMPLE(architecture.database.env_var_names), "环境变量样例（无凭据）");
   writer.writeFile(
@@ -116,6 +128,8 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       operations: route.operations,
       apiById,
       refusedOperations: refusedOnThisRoute,
+      session: architecture.session,
+      columnSchema,
     });
     refused.push(...routeRefused);
     if (!source) continue;
@@ -236,6 +250,72 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
     });
   }
   for (const operation of databaseOperations) {
+    if (!implementedIds.has(operation.operation_id)) continue;
+    const bindings = operation.parameter_bindings ?? [];
+    const statements = operation.statements ?? [];
+    const sessionBindings = bindings.filter((binding) => binding.source === "session");
+    if (sessionBindings.length > 0) {
+      const header = architecture.session?.user_id?.header;
+      writer.addGap({
+        id: `G5-session-source-${operation.operation_id}`.slice(0, 120),
+        what: `操作 ${operation.operation_id} 的会话用户（${[...new Set(sessionBindings.map((binding) => binding.source_path))].join(", ")}）取自架构声明的请求头 ${header}。`,
+        why:
+          "会话来源由项目组架构输入声明，不是 Spec 观察到的；Spec 只观察到一个会话，无法区分“常量”与“会话派生”（only_one_session_observed_constant_and_session_derived_indistinguishable），且没有可用的观察值。" +
+          "生成代码要求调用方带该头，缺失、为空、全空白或含逗号（多值）时在执行 SQL 之前返回 400；不校验头值本身是否合法用户。",
+        impact: "没有认证中间件校验该头：调用方可以任意声明会话用户，写入 creator/updater 的值就是该头的值。",
+        owner_stage: "项目组架构（认证方案）/ spec-analyzer / collector（补证会话来源）",
+        blocking: false,
+      });
+    }
+    if (statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? ""))) {
+      const flag = (operation.response_derived_mappings ?? []).find((mapping) => mapping.source === "success_flag_constant");
+      const serverNow = bindings.find((binding) => binding.transform === "server_now");
+      const hasPreRead = statements.some((statement) => !/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? ""));
+      const uncheckedFields = [...bodyFieldPlan(operation, columnSchema)].filter(([, info]) => info.lengthUnchecked).map(([path]) => path);
+      writer.addGap({
+        id: `G5-write-route-${operation.operation_id}`.slice(0, 120),
+        what: `写操作 ${operation.operation_id} 的生成路由只做了有限验证。`,
+        why:
+          "写路径仅在本机 MySQL 8.4 上验证，没有并发、回滚、失败路径的观察；Spec 的事务模式为 " +
+          `${operation.transaction?.mode ?? "未知"}（${operation.transaction?.evidence_level ?? "NOT_PROVEN"}），生成代码逐条自动提交、不加事务；` +
+          (hasPreRead
+            ? "未观察到的错误响应（对象不存在、参数非法、重复提交、权限不足）为 NOT_PROVEN：写前读取（角色未证明）无行时返回 501 且不执行写语句，" +
+              "该读取带 deleted = 0，所以已软删的行也按“不存在”处理；"
+            : "本操作没有写前读取；未观察到的错误响应（参数非法、重复提交、权限不足）为 NOT_PROVEN：") +
+          "非法输入（缺字段、非标量、时间戳不是 DATETIME 范围内的有限整数、超过列长度的字符串）返回 400 且不执行 SQL。" +
+          (uncheckedFields.length > 0
+            ? `字段 ${uncheckedFields.join(", ")} 未校验长度（Spec/DDL 取不到列长度），超长由数据库 STRICT 模式拒绝，表现为 500。`
+            : "") +
+          (flag ? `成功响应 data=${JSON.stringify(flag.value)} 来自 ${flag.sample_count ?? "未知"} 个成功样本（${flag.evidence_level}），不能断言恒定。` : "") +
+          (serverNow
+            ? `server_now 取生成服务器当前时刻，按数据库墙钟 UTC${Number(serverNow.transform_args.db_wall_clock_utc_offset_minutes) >= 0 ? "+" : ""}${serverNow.transform_args.db_wall_clock_utc_offset_minutes} 分钟格式化（${serverNow.transform_args.utc_offset_evidence_level ?? "未知"}，推导而非直接读取），时钟来源（应用/数据库）Spec 无法区分。` +
+              "按 literal_precision=millisecond_as_observed 发毫秒字面量；列没有小数秒时，MySQL 对毫秒字面量按列精度舍入，落库时间可能比数据库时钟晚至多约 1 秒（body 里的毫秒时间戳同理）。"
+            : ""),
+        impact: "写路径不得视为已验收；真实目标库的并发、失败与回滚行为未知。",
+        owner_stage: "collector（补采失败路径与并发）/ spec-analyzer",
+        blocking: false,
+      });
+    }
+    const repeated = new Map();
+    for (const binding of bindings.filter((entry) => entry.source === "query")) {
+      const key = `${binding.statement_order ?? "any"}:${binding.source_path}`;
+      repeated.set(key, (repeated.get(key) ?? 0) + 1);
+    }
+    const repeatedPaths = [...new Set([...repeated].filter(([, count]) => count > 1).map(([key]) => key.split(":").slice(1).join(":")))];
+    if (repeatedPaths.length > 0) {
+      writer.addGap({
+        id: `G5-repeated-query-${operation.operation_id}`.slice(0, 120),
+        what: `操作 ${operation.operation_id} 的同名多值 query 参数 ${repeatedPaths.join(", ")}。`,
+        why:
+          "按请求里的出现顺序与 SQL 里占位符的出现顺序一一绑定（如 BETWEEN 的起、止）；只在一个观察样本里成立，值的数量固定为观察到的个数，多或少都在 SQL 之前返回 501。" +
+          "iso8601_to_mysql_datetime 仅实现 Spec 观察到的 naive_wall_clock 形态，严格要求 YYYY-MM-DD HH:mm:ss，不接受 T/Z/偏移或仅日期。",
+        impact: "格式非法（带时区、仅日期等）返回 400；格式合法但起止对调时按请求顺序查询（通常得到空结果），不做交换或校验。",
+        owner_stage: "collector（补采其它格式）/ spec-analyzer",
+        blocking: false,
+      });
+    }
+  }
+  for (const operation of databaseOperations) {
     const envelope = operation.response_envelope ?? {};
     if (!implementedIds.has(operation.operation_id) || (envelope.data_path ?? null) !== null || envelope.payload_kind !== "object") continue;
     writer.addGap({
@@ -336,10 +416,18 @@ export function seal({ writer, input, implementationMap, architecture, validatio
  * 其余（Spec 绑定不完整、证据不足、readiness 要求拒绝）在上游。两类并存时两边都写。
  */
 export function refusalOwnerStage(reasons) {
-  const generatorSide = reasons.filter((reason) => reason.includes("未实现"));
-  if (generatorSide.length === 0) return "spec-analyzer / collector（按 Spec 缺口的 owner_stage）";
-  if (generatorSide.length === reasons.length) return "code-generator（生成器未实现该形态）";
-  return "code-generator（未实现部分）/ spec-analyzer / collector（Spec 缺口部分）";
+  const owners = new Set();
+  for (const reason of reasons) {
+    if (reason.includes("架构未声明")) owners.add("项目组架构输入（未声明会话来源）");
+    else if (reason.includes("未实现")) owners.add("code-generator（生成器未实现该形态）");
+    else owners.add("spec-analyzer / collector（按 Spec 缺口的 owner_stage）");
+  }
+  const list = [...owners];
+  if (list.length === 1) return list[0];
+  // 保持旧文案：生成器未实现与 Spec 缺口并存
+  const generator = list.includes("code-generator（生成器未实现该形态）");
+  const rest = list.filter((owner) => !owner.startsWith("code-generator"));
+  return generator ? `code-generator（未实现部分）/ ${rest.join(" / ")}` : rest.join(" / ");
 }
 
 /** 同方法同路径有已生成形态 → 共享路由对该形态返回 501 且不执行 SQL；否则不能断言 404。 */
