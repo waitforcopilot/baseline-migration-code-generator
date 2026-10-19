@@ -252,6 +252,22 @@ function objectReadPlan(operation) {
   return { reasons: [...new Set(reasons)], fields };
 }
 
+/** 规范整数：无前导零、无 "+"、无 "-0"。观察值判定与请求校验共用本模式。 */
+const CANONICAL_INTEGER = /^(0|-?[1-9]\d*)$/;
+
+/**
+ * 每个被守卫的 header 的规则。Spec 里该 header 的**全部**观察值都是整数形态时 integerLike=true。
+ * generate-run 的缺口说明与路由生成共用本函数，保证说明与代码一致。
+ */
+export function headerGuardRules(operation) {
+  const bindings = (operation.parameter_bindings ?? []).filter((entry) => entry.source === "header");
+  return [...new Set(bindings.map((entry) => entry.source_path))].map((name) => {
+    const observed = bindings.filter((entry) => entry.source_path === name).map((entry) => entry.value);
+    const integerLike = observed.length > 0 && observed.every((value) => value !== null && typeof value !== "object" && CANONICAL_INTEGER.test(String(value)));
+    return { name, integerLike };
+  });
+}
+
 /**
  * 生成一个 Route Handler 文件。
  * @returns {{ source: string, refused: Array }}
@@ -281,7 +297,10 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       lines.push(`    if (!Number.isInteger(pageSize) || pageSize < 0 || !Number.isInteger(page)) {`);
       lines.push(`      return Response.json({ error: "invalid pagination parameters" }, { status: 400 });`);
       lines.push(`    }`);
-      // page_base 来自 Spec 的实际观察证明，不是生成器的猜测。
+      // page_base 取自 Spec，证据等级按 Spec 如实记录（不是生成器的猜测，也不一定是直接观察）。
+      const evidence = String(operation.pagination?.page_base_evidence_level ?? "未给出");
+      const basis = String(operation.pagination?.page_base_basis ?? "未给出").replace(/\s+/g, " ");
+      lines.push(`    // page_base=${base}：Spec 证据等级 ${evidence}；依据：${basis}`);
       lines.push(`    const offset = (page - ${base}) * pageSize;`);
     }
 
@@ -300,15 +319,26 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       refused.push({ operation_id: operation.operation_id, reasons: objectRead.reasons });
       continue;
     }
-    if (objectRead) {
-      // header 绑定：Spec 只说明 header 值被观察到（header / 会话派生 / 常量 无法区分），
-      // 所以按请求头取值，绝不当成常量；缺失时在执行任何 SQL 之前拒绝，
-      // 而不是把 NULL 绑进 WHERE 后得到一个看似正常的"没有这行"。
-      for (const binding of (operation.parameter_bindings ?? []).filter((entry) => entry.source === "header")) {
-        lines.push(`    if (request.headers.get(${JSON.stringify(binding.source_path)}) === null) {`);
-        lines.push(`      return Response.json({ error: "missing required header", header: ${JSON.stringify(binding.source_path)} }, { status: 400 });`);
-        lines.push(`    }`);
-      }
+    // header 绑定（所有形态共用）：Spec 只说明 header 值被观察到（header / 会话派生 / 常量 无法区分），
+    // 所以按请求头取值，绝不当成常量；缺失时在执行任何 SQL 之前返回 400，
+    // 而不是把 NULL 绑进 WHERE 后得到看似正常的成功信封（"没有这行/total:0"）。
+    for (const { name: headerName, integerLike } of headerGuardRules(operation)) {
+      // 缺失、空、全空白一律视为缺失（trim 仅用于判空）；含逗号视为多值（Fetch 的 Headers#get 会把同名多个 header 拼成 "1, 2"）。
+      // 若 Spec 里该 header 的**全部**观察值都是规范整数形态，再要求请求值整串是规范整数 ——
+      // 否则 `1abc`、`01` 会被 bigint 列悄悄转成 1。
+      // 守卫判断的是**送进 SQL 的那个原值**，不做 trim：HTTP 解析已去掉外层空白，
+      // 而 U+00A0 等会被 trim 吃掉的字符若放行，原值进 SQL 后 MySQL 仍会当成 1。
+      // 这只是形态校验，不证明头值就是正确的租户。
+      const variable = "headerValue";
+      const conditions = [`${variable}.trim() === ""`, `${variable}.includes(",")`];
+      if (integerLike) conditions.push(`!${CANONICAL_INTEGER.toString()}.test(${variable})`);
+      const reason = integerLike ? "header is missing, empty, multi-valued or not integer-like" : "header is missing, empty or multi-valued";
+      lines.push(`    {`);
+      lines.push(`      const ${variable} = request.headers.get(${JSON.stringify(headerName)}) ?? "";`);
+      lines.push(`      if (${conditions.join(" || ")}) {`);
+      lines.push(`        return Response.json({ error: "missing required header", header: ${JSON.stringify(headerName)}, reason: ${JSON.stringify(reason)} }, { status: 400 });`);
+      lines.push(`      }`);
+      lines.push(`    }`);
     }
 
     const readIndexByOrder = new Map();
@@ -432,11 +462,18 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
   const shapeOf = (api) =>
     [...new Set((api?.request?.parameters ?? []).filter((parameter) => parameter.source === "query").map((parameter) => parameter.name))].sort();
 
-  const refusedShapes = (refusedOperations ?? [])
+  // 本函数内部产生的拒绝（transform 未实现、证据不足等）也属于该路由上被拒绝的形态，
+  // 必须和调用方传入的拒绝合并，线上 501 的 reason 才与缺口原因一致。
+  const mergedRefusals = new Map();
+  for (const entry of [...(refusedOperations ?? []), ...refused]) {
+    if (!mergedRefusals.has(entry.operation_id)) mergedRefusals.set(entry.operation_id, { operation_id: entry.operation_id, reasons: [] });
+    mergedRefusals.get(entry.operation_id).reasons.push(...entry.reasons);
+  }
+  const refusedShapes = [...mergedRefusals.values()]
     .map((entry) => ({
       operation_id: entry.operation_id,
       shape: shapeOf(apiById.get(entry.operation_id)),
-      reasons: entry.reasons,
+      reasons: [...new Set(entry.reasons)],
     }))
     .filter((entry) => entry.shape.length > 0 || apiById.has(entry.operation_id));
 

@@ -331,3 +331,72 @@ $ npm test
 - 在本机 `output/collector-runs/_localdb`（MySQL 8.4.10，127.0.0.1:33306，时区 +08:00）用采集包 DDL 建 `yudao_demo03_student`，灌入采集到的 id=62 行；`generate --verify` 带库参数与 `--liveness-mutate/--undo`。
 - 发现并修复：活性探针没带验收用例的请求头（`tenant-id`），被路由的头守卫拒绝（基线 HTTP 400，liveness failed）。`runLivenessCheck`/`probeFetch` 现在带验收用例头；补 `tests/round2.test.mjs` 一个用例（变异去头会失败）。`npm test` 40 项，39 通过、0 失败、1 条件跳过。
 - 结果（v6）：`status=complete`、verdict passed、liveness passed（改名→响应随之变化→撤销恢复）；验收请求响应与采集包中该 GET 的响应 JSON 逐字节相同。注意：这是本地库、单一观察行；缺失行、缺头、写路径、前端仍未证明。
+
+---
+
+# demo01 端到端审计（FAIL）A-E2E-01～04 修补（2026-10-19，编码者 Claude Sonnet 5.5，基于 HEAD 7b41b5d）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-demo01-e2e-run111-audit.md`。以下为实施者自检，未经重新审计。
+
+- A-E2E-01：缺头守卫（Spec 绑定了 `source=header` 的参数，缺该头则在任何 SQL 前返回 400，错误体与单对象读相同）从 `objectRead` 分支抽出，对所有已生成形态（list、data 数组、单对象）生效。
+- A-E2E-02：`refusalOwnerStage`：拒绝原因含“未实现”（生成器自己的限制）→ `code-generator`；否则保持 `spec-analyzer / collector`；两类并存则两边都写。
+- A-E2E-03：`refusalImpact` 由生成结果判断：同方法同路径有已生成形态 → 共享路由返回 501 且不执行 SQL；路径无任何已生成路由 → 404；同路径仅其它方法有路由 → 如实写“状态码由框架决定，未在本包验证”（未断言 405）。
+- A-E2E-04：page_base 注释改为输出 Spec 的 `page_base_evidence_level` 与 `page_base_basis`（折成单行），缺失写“未给出”。
+- 测试：新增 `tests/shared-guards.test.mjs`（list、data 数组缺头 400 且 0 次 SQL / 带头行为不变；责任与影响分类；page_base 注释）。`npm test` 退出码 0，45 tests / 44 pass / 0 fail / 1 skip。每项一次变异均使对应测试失败，已恢复。
+- 重新生成（backend-only 架构，不带 --verify）：
+  - demo01 Run-111（`_downstream-trial4/demo01-111-fw`）→ `out-demo01-111-fw-v2`：退出 0，complete，implemented 3，refused 13，无阻断；page 路由两个形态与 get 路由均含缺头守卫。
+  - demo02（`yudao-category-20261012-17-spec`）→ `out-demo02-v2`：退出 2，blocked，implemented 0，refused 12，阻断 `G4-no-operation-implemented`（与此前 v6 的结果 0/12 blocked 一致）。
+  - demo03（`yudao-student-20261018-18-spec`）→ `out-demo03-v7`：退出 0，complete，implemented 1，refused 15；get 路由与 v6 的 `route.ts` 逐字节相同（diff 无差异）。
+- 风险：缺头守卫对所有绑定了 header 的形态生效，若某端点的 header 在目标上实际可选，生成路由会比目标更严（Spec 无法区分 header/会话/常量）；page_base 注释会把很长的 Spec 依据整段写进代码；未做真库验证，也未重跑 --verify。
+
+---
+
+# 复审（Grok 4.7，FAIL）A-E2E2-01～03 与 E-05 修补（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-e2e-fix-reaudit.md`。以下为实施者自检，未经重新审计。
+
+- A-E2E2-01：缺头守卫改为 `(headers.get(x) ?? "").trim() === ""`，null、空串、全空白都在 SQL 之前返回 400；同一操作内同名 header 只发一次守卫。
+- A-E2E2-02：`emitRouteFile` 把自身产生的拒绝与调用方传入的拒绝合并后再算 `refusedShapes`，线上 501 的 reason 与缺口原因一致（如 `iso8601_to_mysql_datetime` 未实现）。
+- A-E2E2-03：`DELIVERY.md` 的拒绝总述改为按路由区分（无路由 404 / 共享路由 501 且不查库 / 其它方法由框架决定，未在本包验证）。
+- E-05：每个带 header 绑定的已生成操作新增非阻断缺口 `G5-header-required-<operation_id>`（缺头/空头 400 是生成器取舍，可能比目标更严）；`DELIVERY.md` 与 `HANDOFF.md` 写明 `status=complete` 仅表示生成范围内无阻断缺口，不是业务验收通过。
+- 测试：`tests/shared-guards.test.mjs` 增至 9 个。`npm test` 退出码 0，49 tests / 48 pass / 0 fail / 1 skip。四项各做一次变异（还原为 `=== null`、去掉内部拒绝合并、恢复一刀切 404 措辞、改缺口 id），对应测试均失败，已恢复。
+- 重新生成（backend-only 架构，不带 --verify）：demo01 Run-111 → `out-demo01-111-fw-v3`（complete，3/13，无阻断）；demo02 → `out-demo02-v3`（blocked，0/12，阻断 `G4-no-operation-implemented`，与此前一致）；demo03 → `out-demo03-v8`（complete，1/15，无阻断）。demo03 get 路由与 v7 的唯一差异是缺头守卫那一行（`=== null` → `?? "").trim() === ""`）。
+- 风险：空/空白头同样 400 比目标可能更严（已在缺口披露）；未做真库与 `--verify` 复验。
+
+---
+
+# 第二轮复审 A-E2E3-01 最小修复：多值 header（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-e2e-fix-reaudit2.md`。以下为实施者自检，未经重新审计。
+
+- 问题：Fetch 的 `Headers#get` 把同名多值拼成 `"1, 2"` / `"1,"` / `", 1"`，原守卫只判空，仍执行 SQL。
+- 修复（`emit-route.mjs`）：缺失、为空、全空白或含逗号 → SQL 之前返回 400，错误体 `{error:"missing required header", header, reason:"header is missing, empty or multi-valued"}`，所有形态一致。`G5-header-required-*` 与单对象读 G5 缺口文案同步（含逗号/多值）。
+- 测试：`tests/shared-guards.test.mjs` 新增 list、data 数组、单对象三形态对 `"1, 2"`、`"1,"`、`", 1"`、`"\t, 1"` 的 400 / 0 次 SQL 与单值 `"1"` 原行为不变；原有 400 响应体断言补 `reason`。`npm test` 退出码 0，50 tests / 49 pass / 0 fail / 1 skip。变异（去掉逗号判断）使新测试失败，已恢复。
+- 重新生成（backend-only，不带 --verify）：`out-demo01-111-fw-v4`（complete，3/13）、`out-demo02-v4`（blocked，0/12，`G4-no-operation-implemented`）、`out-demo03-v9`（complete，1/15）。
+- 风险：逗号拒绝是保守取舍，真实 tenant-id 若含逗号会被拒；仅处理逗号拼接，不处理其它非数字值（留给数据库类型转换，未验证）；未做真库与 `--verify`。
+
+---
+
+# 第三轮复审 A-E2E4-01：header 按观察值类型类别校验（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-e2e-fix-reaudit3.md`。以下为实施者自检，未经重新审计。
+
+- 问题：`1abc`、`1 2` 会被 bigint 列转成 1，`abc` 执行 SQL 返回空成功信封。
+- 修复（`emit-route.mjs`，新增导出 `headerGuardRules`）：对每个 header，若 Spec `parameter_bindings` 中该 header 的**全部**观察值都匹配 `/^-?\d+$/`，守卫在原规则（缺失/空/全空白/含逗号）之外还要求 trim 后整串匹配同一模式，否则 SQL 之前 400，`reason` 为 `header is missing, empty, multi-valued or not integer-like`；观察值不是整数形态（或无观察值）时保持原规则，不做更多假设。通用逻辑，不含目标字面量。取舍：`-1`、`007`、` 1 `（trim 后）视为整数形态通过；只校验形态，不校验是否合法租户。
+- 缺口：`G5-header-required-*` 的 why 写明守卫规则、整数形态要求、“仅校验形态，不校验头值本身是否合法租户”；单对象读 G5 缺口措辞同步。`G5` 说明与路由共用 `headerGuardRules`。
+- 测试：`tests/shared-guards.test.mjs` 增至 12 个。三形态下 `1abc`、`1 2`、`abc`、`1,2`、`-`、全角数字（按 latin1 字节形态传入，Fetch 无法承载原始全角字符）→ 400 且 0 次 SQL；`1`、`-1`、`007`、` 1 ` → 通过；非整数观察值（`abc`）时 `1abc` 通过、`1,2` 仍 400；缺口文案断言。`npm test` 退出码 0，52 tests / 51 pass / 0 fail / 1 skip。变异（去掉整数形态校验）使整数形态测试失败，已恢复。
+- 重新生成（backend-only，不带 --verify）：`out-demo01-111-fw-v5`（complete，3/13）、`out-demo02-v5`（blocked，0/12，`G4-no-operation-implemented`）、`out-demo03-v10`（complete，1/15）。demo03 get 路由与 v9 的差异仅为守卫块。
+- 风险：仍只校验形态；整数形态的上下界、前导零、是否存在该租户均未校验；若真实 tenant-id 观察值全为整数但存在非整数合法值，会被拒；未做真库与 `--verify`。
+
+---
+
+# 第四轮复审 A-E2E5-01/02：守卫判原值 + 规范整数（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-e2e-fix-reaudit4.md`。以下为实施者自检，未经重新审计。
+
+- A-E2E5-01：守卫不再 trim 后判整数/逗号，改为对送进 SQL 的原值判断（`headers.get(...) ?? ""`）；`trim()` 只用于判空。`1` 后接 U+00A0 不再通过。
+- A-E2E5-02：整数形态改为规范整数 `/^(0|-?[1-9]\d*)$/`（无前导零、`-0`、`+`），观察值判定与请求校验共用同一常量 `CANONICAL_INTEGER`。`-1`、`7`、`0`、超大整数仍形态合法（不校验取值）。
+- 缺口 `G5-header-required-*` 与单对象读 G5 缺口 why 同步：规范整数、原值判断、形态合法的未观察取值会查表得空结果或 501。
+- 测试：`tests/shared-guards.test.mjs` 三形态下 `01`、`0001`、`-0`、`+1`、`1 `、` 1` 等 → 400 且 0 次 SQL；`1`、`-1`、`7`、`0`、`" 1 "`（外层空白由 Headers 解析去掉）通过。`npm test` 退出码 0，52 tests / 51 pass / 0 fail / 1 skip。变异：恢复 trim 判断、恢复旧正则，各使该测试失败，已恢复。
+- 重新生成（backend-only，不带 --verify）：`out-demo01-111-fw-v6`、`out-demo02-v6`、`out-demo03-v11`，结果见最终报告；demo03 get 路由与 v10 的差异仅为守卫块。
+- 风险：Spec 观察值本身若非规范整数（如 `01`）则不触发整数校验；不校验取值范围与租户是否存在；未做真库与 `--verify`。
