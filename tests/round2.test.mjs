@@ -139,6 +139,31 @@ async function withServer(handler, run) {
   }
 }
 
+test("R2-02：活性探针带上验收用例声明的请求头（缺头会被路由头守卫拒绝）", async () => {
+  let state = "before";
+  const seen = [];
+  const handler = (req, res) => {
+    seen.push(req.headers["x-required"] ?? null);
+    res.setHeader("content-type", "application/json");
+    if (req.headers["x-required"] !== "1") {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ error: "missing header" }));
+    }
+    res.end(JSON.stringify({ data: { name: state } }));
+  };
+  await withServer(handler, async (url) => {
+    const liveness = await runLivenessCheck({
+      url,
+      probeCaseId: "c",
+      businessPaths: ["data.name"],
+      headers: { "x-required": "1" },
+      mutateFixture: { mutate: async () => { state = "after"; }, undo: async () => { state = "before"; } },
+    });
+    assert.equal(liveness.verdict, "passed", JSON.stringify(liveness.problems));
+    assert.ok(seen.length >= 3 && seen.every((value) => value === "1"));
+  });
+});
+
 test("R2-02：改动后返回 HTTP 500 不得判 passed", async () => {
   let mutated = false;
   const handler = (req, res) => {

@@ -436,7 +436,9 @@ export async function verifyAgainstDatabase({
       } else {
         const target = new URL(probe.input.url);
         const url = `${base}${target.pathname}${target.search}`;
-        const liveness = await runLivenessCheck({ url, probeCaseId: probe.case_id, mutateFixture, businessPaths: livenessPaths });
+        // 探针必须带上验收用例声明的请求头（例如 Spec 要求的 header 绑定），否则会被路由的头守卫拒绝。
+        const probeHeaders = Object.fromEntries((probe.input.headers ?? []).map((header) => [header.name, header.value]));
+        const liveness = await runLivenessCheck({ url, probeCaseId: probe.case_id, mutateFixture, businessPaths: livenessPaths, headers: probeHeaders });
         results.liveness = liveness;
       }
     } else {
@@ -458,8 +460,8 @@ export async function verifyAgainstDatabase({
 
 const PROBE_TIMEOUT_MS = 20_000;
 
-async function probeFetch(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+async function probeFetch(url, headers = {}) {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
   const text = await response.text();
   let json = null;
   try {
@@ -510,7 +512,7 @@ const missingPaths = (json, paths) =>
  * 活性检查（R2-02/R2-03）：改动测试库 → 读探针 → 撤销 → 读回。
  * 导出以便用故障注入直接测试。`mutateFixture` 为 { mutate, undo } 或返回 undo 的函数。
  */
-export async function runLivenessCheck({ url, probeCaseId, mutateFixture, businessPaths = [] }) {
+export async function runLivenessCheck({ url, probeCaseId, mutateFixture, businessPaths = [], headers = {} }) {
   // A-01：不靠字段名黑名单猜「哪些变化算业务变化」——必须显式声明受改动影响的业务路径，
   // 只比较这些路径的值；元数据（updatedAt 等）变化不会被当成业务变化。
   // 没声明就不改动数据库：无法断言的改动没有意义，还会留下残留风险。
@@ -536,7 +538,7 @@ export async function runLivenessCheck({ url, probeCaseId, mutateFixture, busine
   let before = null;
   let after = null;
   try {
-    before = await probeFetch(url);
+    before = await probeFetch(url, headers);
     liveness.before_head = before.text.slice(0, 300);
     const beforeProblems = checkProbeResponse(before, "改动前");
     problems.push(...beforeProblems);
@@ -553,7 +555,7 @@ export async function runLivenessCheck({ url, probeCaseId, mutateFixture, busine
     mutationStarted = true; // 命令可能部分生效后才抛错：从此刻起撤销必须尝试
     const returned = await plan.mutate();
     if (!undo && typeof returned === "function") undo = returned;
-    after = await probeFetch(url);
+    after = await probeFetch(url, headers);
     liveness.after_head = after.text.slice(0, 300);
     liveness.after_status = after.status;
     const afterProblems = checkProbeResponse(after, "改动后");
@@ -584,7 +586,7 @@ export async function runLivenessCheck({ url, probeCaseId, mutateFixture, busine
   if (mutationStarted && !undo) problems.push("改动已开始但没有撤销动作：测试库可能残留本次改动");
   if (liveness.undo_succeeded === true) {
     try {
-      const restored = await probeFetch(url);
+      const restored = await probeFetch(url, headers);
       const restoredProblems = checkProbeResponse(restored, "撤销后");
       liveness.restored_after_undo =
         restoredProblems.length === 0 && before?.json !== undefined && before?.json !== null

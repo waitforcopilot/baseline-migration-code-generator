@@ -326,3 +326,8 @@ $ npm test
 - 重新生成（backend-only）→ `_codegen-trial/out-demo03-get-v3-backend-only`：退出 0，complete，implemented 1，refused 15；birthday/createTime 表达式含 `.replace(/\.\d+$/, "")` 与 `- 480 * 60000`。
 - `--verify`（无 DB 参数）→ `out-demo03-get-v3-backend-only-verify`：退出 2，blocked，build 退出码 0，唯一验收用例 HTTP 500（无数据库），verdict failed；已删其 `project/node_modules`。
 - 风险：仍未在真实库上跑；`second_precision` 之外的精度值保持不截断；既有 list 形态含偏移映射的输出已变（按 Spec，未真库回归）。
+
+## 2026-10-19 本机 MySQL 真库验证（demo03 单对象 GET）
+- 在本机 `output/collector-runs/_localdb`（MySQL 8.4.10，127.0.0.1:33306，时区 +08:00）用采集包 DDL 建 `yudao_demo03_student`，灌入采集到的 id=62 行；`generate --verify` 带库参数与 `--liveness-mutate/--undo`。
+- 发现并修复：活性探针没带验收用例的请求头（`tenant-id`），被路由的头守卫拒绝（基线 HTTP 400，liveness failed）。`runLivenessCheck`/`probeFetch` 现在带验收用例头；补 `tests/round2.test.mjs` 一个用例（变异去头会失败）。`npm test` 40 项，39 通过、0 失败、1 条件跳过。
+- 结果（v6）：`status=complete`、verdict passed、liveness passed（改名→响应随之变化→撤销恢复）；验收请求响应与采集包中该 GET 的响应 JSON 逐字节相同。注意：这是本地库、单一观察行；缺失行、缺头、写路径、前端仍未证明。
