@@ -140,7 +140,7 @@ test("datetime → epoch 的响应侧 transform 生成真实转换代码", () =>
         statements: [{ order: 0, parameterized_sql: "SELECT create_time FROM t" }],
         parameter_bindings: [],
         response_mappings: [
-          { statement_order: 0, source_column: "create_time", target_json_path: "data.list[].createTime", transform: "mysql_datetime_to_epoch_ms" },
+          { statement_order: 0, source_column: "create_time", target_json_path: "data.list[].createTime", transform: "mysql_datetime_to_epoch_ms", transform_args: { utc_offset_minutes: 480 } },
         ],
         response_envelope: { data_path: "data.list", constants: {} },
         result_assembly: { root_statement_order: 0 },
@@ -149,7 +149,7 @@ test("datetime → epoch 的响应侧 transform 生成真实转换代码", () =>
     ],
     apiById: new Map([["d", { method: "GET", path_template: "/api/d", request: { parameters: [] } }]]),
   });
-  assert.match(source, /new Date\(String\(row\["create_time"\]\)\.replace\(" ", "T"\)\)\.getTime\(\)/);
+  assert.match(source, /new Date\(String\(row\["create_time"\]\)\.replace\(" ", "T"\) \+ "Z"\)\.getTime\(\) - 480 \* 60000/);
 });
 
 test("架构输入：$schema、必填项、不支持的技术栈都显式拒绝，不回退默认栈", () => {

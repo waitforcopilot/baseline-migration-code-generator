@@ -104,10 +104,21 @@ function requestExpression(binding) {
   }
 }
 
-function readColumn(rowExpression, column, transform) {
+function hasUtcOffset(transformArgs) {
+  const offset = transformArgs?.utc_offset_minutes;
+  return offset !== null && offset !== undefined && offset !== "" && Number.isFinite(Number(offset));
+}
+
+function readColumn(rowExpression, column, transform, transformArgs = null) {
   const raw = `${rowExpression}[${JSON.stringify(column)}]`;
   if (transform === "mysql_datetime_to_epoch_ms") {
-    return `(${raw} == null ? null : new Date(String(${raw}).replace(" ", "T")).getTime())`;
+    // DB 存的是 Spec 给定 UTC 偏移下的墙上时间；与请求侧 epoch_ms_to_mysql_datetime 方向互逆。
+    // 不依赖服务器进程时区；没有偏移的映射在 refusalReasons 中已被拒绝，不会走到这里。
+    // second_precision=seconds_as_observed_in_responses：观察到的响应按整秒给出，
+    // 而驱动可能交出小数秒（如 .212），所以截断到秒；其它/缺失值不截断。
+    const truncate =
+      transformArgs?.second_precision === "seconds_as_observed_in_responses" ? `.replace(/\\.\\d+$/, "")` : "";
+    return `(${raw} == null ? null : new Date(String(${raw})${truncate}.replace(" ", "T") + "Z").getTime() - ${Number(transformArgs.utc_offset_minutes)} * 60000)`;
   }
   return raw;
 }
@@ -139,6 +150,11 @@ export function refusalReasons(operation, api = null) {
   for (const mapping of operation.response_mappings ?? []) {
     if (!SUPPORTED_RESPONSE_TRANSFORMS.has(mapping.transform)) {
       reasons.push(`响应侧 transform 未实现：${mapping.transform}`);
+    }
+    if (mapping.transform === "mysql_datetime_to_epoch_ms" && !hasUtcOffset(mapping.transform_args)) {
+      reasons.push(
+        `映射 ${mapping.target_json_path} 缺 utc_offset_minutes：不得假设服务器进程时区，拒绝生成`,
+      );
     }
   }
   if ((operation.ambiguous_parameter_bindings ?? []).length > 0) {
@@ -180,9 +196,60 @@ function responsePlan(operation) {
   const all = operation.response_mappings ?? [];
   const rowMappings = all
     .filter((mapping) => /\[\]\./.test(mapping.target_json_path))
-    .map((mapping) => [mapping.source_alias ?? mapping.source_column, mapping.target_json_path.split(".").pop(), mapping.transform]);
+    .map((mapping) => [mapping.source_alias ?? mapping.source_column, mapping.target_json_path.split(".").pop(), mapping.transform, mapping.transform_args ?? null]);
   const totalSource = operation.pagination?.total_source ?? null;
   return { dataPath: envelope.data_path ?? null, rowMappings, totalSource };
+}
+
+/**
+ * 单对象读形态的判定（"按 id 读一行，返回 data 对象"）。
+ *
+ * 证据强度如实处理：
+ *   - `response_envelope.data_path` 此形态下是 null / NOT_PROVEN（Spec 没有证明 data 是数组或 list）；
+ *     本函数**不**把它当成已证明，也不据此推断任何形状。
+ *   - 允许生成所依据的是 `payload_path/payload_kind` 与 `result_assembly`，
+ *     其证据等级必须是 OBSERVED 或 DERIVED（DERIVED = 由观察到的响应样本推出的对象载荷根，
+ *     不是直接断言）。NOT_PROVEN / 缺失一律拒绝。
+ *   - 只支持 payload_path === "data"（响应信封里的 data 对象）；其他路径的组装形态未实现，拒绝。
+ *   - 只允许恰好一条读语句；映射必须是 `<payload_path>.<单层字段>`，且来自根语句。
+ * 返回 null 表示不是该形态（交给原有分支）；否则返回 { reasons, fields }。
+ */
+function objectReadPlan(operation) {
+  const envelope = operation.response_envelope ?? {};
+  if ((envelope.data_path ?? null) !== null || envelope.payload_kind !== "object") return null;
+  const reasons = [];
+  const payloadPath = envelope.payload_path;
+  if (payloadPath !== "data") {
+    reasons.push(`单对象读：payload_path ${JSON.stringify(payloadPath ?? null)} 的组装形态未实现（仅支持 "data"）；不生成兜底响应`);
+  }
+  const strong = (level) => level === "OBSERVED" || level === "DERIVED";
+  if (!strong(envelope.payload_evidence_level)) {
+    reasons.push(`单对象读：payload 的证据等级为 ${JSON.stringify(envelope.payload_evidence_level ?? null)}，不足以生成`);
+  }
+  const assembly = operation.result_assembly ?? {};
+  if (assembly.root_kind !== "object" || assembly.root_target_json_path !== payloadPath || !strong(assembly.evidence_level)) {
+    reasons.push("单对象读：result_assembly 没有以足够证据把根语句组装为 payload 对象");
+  }
+  const statements = operation.statements ?? [];
+  const rootOrder = assembly.root_statement_order ?? 0;
+  if (statements.length !== 1 || statements[0].order !== rootOrder || !/^\s*SELECT\b/i.test(statements[0].parameterized_sql ?? "")) {
+    reasons.push("单对象读：要求恰好一条 SELECT 根语句（多语句/写语句的组装形态未实现）");
+  }
+  const fields = [];
+  for (const mapping of operation.response_mappings ?? []) {
+    // 保守且一致：与 payload 证据同样处理，任何一条映射证据不足就整体拒绝，而不是悄悄少一个字段。
+    if (!strong(mapping.evidence_level)) {
+      reasons.push(`单对象读：映射 ${mapping.target_json_path} 的证据等级为 ${JSON.stringify(mapping.evidence_level ?? null)}，不足以生成`);
+    }
+    const match = String(mapping.target_json_path).match(/^data\.([^.\[\]]+)$/);
+    if (!match || mapping.statement_order !== rootOrder) {
+      reasons.push(`单对象读：映射目标 ${mapping.target_json_path} 不是根语句到 data.<字段> 的单层映射`);
+      continue;
+    }
+    fields.push([mapping.source_alias ?? mapping.source_column, match[1], mapping.transform, mapping.transform_args ?? null]);
+  }
+  if (fields.length === 0) reasons.push("单对象读：没有任何 data.<字段> 映射");
+  return { reasons: [...new Set(reasons)], fields };
 }
 
 /**
@@ -228,6 +295,22 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       lines.push(`    }`);
     }
 
+    const objectRead = objectReadPlan(operation);
+    if (objectRead && objectRead.reasons.length > 0) {
+      refused.push({ operation_id: operation.operation_id, reasons: objectRead.reasons });
+      continue;
+    }
+    if (objectRead) {
+      // header 绑定：Spec 只说明 header 值被观察到（header / 会话派生 / 常量 无法区分），
+      // 所以按请求头取值，绝不当成常量；缺失时在执行任何 SQL 之前拒绝，
+      // 而不是把 NULL 绑进 WHERE 后得到一个看似正常的"没有这行"。
+      for (const binding of (operation.parameter_bindings ?? []).filter((entry) => entry.source === "header")) {
+        lines.push(`    if (request.headers.get(${JSON.stringify(binding.source_path)}) === null) {`);
+        lines.push(`      return Response.json({ error: "missing required header", header: ${JSON.stringify(binding.source_path)} }, { status: 400 });`);
+        lines.push(`    }`);
+      }
+    }
+
     const readIndexByOrder = new Map();
     const writeIndexByOrder = new Map();
     statements.forEach((statement, index) => {
@@ -266,6 +349,17 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     const rootOrder = operation.result_assembly?.root_statement_order ?? 0;
     const rootRows = `rows${readIndexByOrder.get(rootOrder) ?? 0}`;
 
+    if (objectRead) {
+      // 缺失行时的响应 Spec 没有观察（behavior_limits.no_absence_response_observed，NOT_PROVEN）。
+      // 不编造"对象不存在"的业务体：返回 501 + 明确的"契约未观察"，与未观察请求形态的处理一致。
+      lines.push(`    if (${rootRows}.length === 0) {`);
+      lines.push(`      return Response.json(`);
+      lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec has no observation of the response when no row matches" },`);
+      lines.push(`        { status: 501 },`);
+      lines.push(`      );`);
+      lines.push(`    }`);
+    }
+
     lines.push(`    return Response.json({`);
     // 信封常量（code/msg）来自观察到的样本，逐字写出。
     for (const [key, value] of Object.entries(operation.response_envelope?.constants ?? {})) {
@@ -292,15 +386,21 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         lines.push(`        total: Number(Object.values(rows${totalIndex}[0] ?? {})[0] ?? 0),`);
       }
       lines.push(`        list: ${rootRows}.map((row) => ({`);
-      for (const [column, key, transform] of rowMappings) {
-        lines.push(`          ${JSON.stringify(key)}: ${readColumn("row", column, transform)},`);
+      for (const [column, key, transform, args] of rowMappings) {
+        lines.push(`          ${JSON.stringify(key)}: ${readColumn("row", column, transform, args)},`);
       }
       lines.push(`        })),`);
       lines.push(`      },`);
+    } else if (objectRead) {
+      lines.push(`      data: {`);
+      for (const [column, key, transform, args] of objectRead.fields) {
+        lines.push(`        ${JSON.stringify(key)}: ${readColumn(`${rootRows}[0]`, column, transform, args)},`);
+      }
+      lines.push(`      },`);
     } else if (dataPath === "data" && rowMappings.length > 0) {
       lines.push(`      data: ${rootRows}.map((row) => ({`);
-      for (const [column, key, transform] of rowMappings) {
-        lines.push(`        ${JSON.stringify(key)}: ${readColumn("row", column, transform)},`);
+      for (const [column, key, transform, args] of rowMappings) {
+        lines.push(`        ${JSON.stringify(key)}: ${readColumn("row", column, transform, args)},`);
       }
       lines.push(`      })),`);
     } else {

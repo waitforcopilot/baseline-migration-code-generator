@@ -276,3 +276,53 @@ $ npm test
 
 **本仓库未完成**：像素级视觉比对未自动化；F-3 异常路径未做成注入用例；
 只有一个适配器（其他栈显式拒绝）；与统一 `clone-website` Skill 的联调未做。
+
+---
+
+# 单对象读形态与 demo03 窄试运行（2026-10-19，编码者 Claude Sonnet 5.5，用户授权）
+
+> 以上内容原样保留。本节只记录本次实际工作；独立审计未做，下列均为实施者自检。
+
+## 修改
+
+- `src/adapters/nextjs-mysql/emit-route.mjs`：新增 `objectReadPlan`，生成「按 id 读一行 → `data: {字段: 映射(rows[0])}`」。
+  - 触发条件：`response_envelope.data_path` 为空且 `payload_kind==="object"`。
+  - 证据强度：`data_path` 为 NOT_PROVEN **不被当作已证明**；允许生成依据是 `payload_path==="data"` 且 `payload_evidence_level` 与 `result_assembly.evidence_level` 为 OBSERVED/DERIVED（NOT_PROVEN/缺失即拒绝）。DERIVED 表示由响应样本推出，非直接断言，已写入 `G5-object-read-evidence-*` 非阻断缺口。
+  - 仅允许恰好一条 SELECT 根语句；映射必须是 `data.<单层字段>`；其他 payload_path、多语句、嵌套映射均拒绝。
+  - 缺失行：返回 501 + `evidence_level: NOT_PROVEN` 的说明，不编造“对象不存在”业务体（`G5-absence-response-*` 缺口）。
+  - header 绑定：按既有 `request.headers.get(...)` 取值，不当常量；缺失时在任何 SQL 前返回 400（仅在单对象读路径新增，未改动其他形态）。
+  - `mysql_datetime_to_epoch_ms`：映射带 `utc_offset_minutes` 时按偏移还原（`Date(… + "Z").getTime() - offset*60000`），不再依赖服务器进程时区；无该参数时（后续修补后）整条操作被拒绝，不再回退进程时区。此改动也影响既有 list 形态中带该参数的映射。
+- `src/generate-run.mjs`：为已生成的单对象读操作追加上述非阻断缺口（进 DELIVERY/HANDOFF）。
+- `tests/object-read.test.mjs`：5 个新测试（加载生成的路由，用内存假 db 实际执行）。
+- 架构 `frontend` 为**可选**（`architecture.mjs` 中 `raw.frontend ?? null`），未改架构语义；前端“依赖被拒绝操作则不生成”规则未放宽。
+
+## 验证（实际运行）
+
+- `npm test`：退出码 0，35 tests，34 pass，0 fail，1 skipped（既有的条件跳过用例）。
+- 变异：去掉缺失行守卫、去掉 header 守卫、放宽证据等级判定、移除 utc_offset 分支，各自使对应新测试失败（偏移变异需在非 +8 时区或断言源码才可见，已加源码断言，TZ=UTC 与默认时区均失败）；已恢复并复跑通过。
+- `generate`（含 frontend 架构）→ `_codegen-trial/out-demo03-get-v2`：退出 2，blocked，implemented 1，refused 15，阻断缺口 `G3-frontend-not-generated`。
+- `generate`（`architecture-backend-only.json`）→ `out-demo03-get-v2-backend-only`：退出 0，status complete（未带 --verify，complete 仅表示声明范围内生成完成），implemented 1，refused 15，无阻断缺口。
+- `generate … --verify`（无数据库参数）→ `out-demo03-get-v2-backend-only-verify`：退出 2，blocked。install/typecheck/build/server_start 均通过（退出码 0）；唯一验收用例得到 HTTP 500（无数据库，DATABASE_NAME 为空，连接参数缺失），判 failed；liveness、acceptance 未完成；被拒绝形态/未观察形态的负向检查（refused_shape）在已核对的条目中为 passed。verdict=failed，不是通过。
+
+## 风险与未完成
+
+- 未在真实/测试库上执行路由，字段值正确性仅由内存假 db 的单元测试和逐字段静态比对支撑。
+- 单对象读依赖 DERIVED 证据与 1 个样本；缺失行响应与 header 的语义均未观察。
+- datetime 偏移修正会改变既有 list 形态里带 `utc_offset_minutes` 映射的输出（更贴近 Spec，但未在真实库回归）。
+- 未做前端、未测写路径。
+
+---
+
+# 独立审计（Grok 4.7，FAIL）后的修补（2026-10-19，编码者 Claude Sonnet 5.5）
+
+> 报告：`collector/docs/audit-reports/2026-10-19-code-generator-trial-audit.md`。以下为实施者自检，未经重新审计。
+
+- A-CG-01：新增 list（`data.list`）与 `data` 数组映射带 `utc_offset_minutes=480` 的测试，子进程分别设 `TZ=UTC` / `TZ=Asia/Shanghai` 加载生成路由，断言结果都等于 `Date.UTC(...)`。
+- A-CG-05：`readColumn` 读取 `transform_args.second_precision`；为 `seconds_as_observed_in_responses` 时截断小数秒，其它/缺失不截断（有测试）。
+- A-CG-03：`objectReadPlan` 中任一映射 `evidence_level` 非 OBSERVED/DERIVED（含缺失）即整体拒绝（与 payload 证据处理一致，避免悄悄少字段）。
+- A-CG-04：`mysql_datetime_to_epoch_ms` 缺 `utc_offset_minutes` 时 `refusalReasons` 拒绝该操作，不再回退进程时区。受影响既有测试：`tests/unit.test.mjs`「datetime → epoch 的响应侧 transform 生成真实转换代码」的夹具映射补上 `transform_args: {utc_offset_minutes: 480}`，断言改为匹配新表达式（未删断言）；`tests/object-read.test.mjs` 夹具补映射 `evidence_level`。
+- A-CG-07：缺口散文去掉示例字面量。A-CG-02（缺 header 返回 400）、A-CG-06（包内本机绝对路径）按指示保留。
+- 验证：`npm test` 退出码 0，39 tests / 38 pass / 0 fail / 1 skip。变异：去偏移、去截断、去映射证据判断、去缺偏移拒绝，各自使对应测试失败（去偏移时 list 的 TZ 测试也失败），已恢复。
+- 重新生成（backend-only）→ `_codegen-trial/out-demo03-get-v3-backend-only`：退出 0，complete，implemented 1，refused 15；birthday/createTime 表达式含 `.replace(/\.\d+$/, "")` 与 `- 480 * 60000`。
+- `--verify`（无 DB 参数）→ `out-demo03-get-v3-backend-only-verify`：退出 2，blocked，build 退出码 0，唯一验收用例 HTTP 500（无数据库），verdict failed；已删其 `project/node_modules`。
+- 风险：仍未在真实库上跑；`second_precision` 之外的精度值保持不截断；既有 list 形态含偏移映射的输出已变（按 Spec，未真库回归）。

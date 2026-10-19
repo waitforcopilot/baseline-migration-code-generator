@@ -212,6 +212,35 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       blocking: false,
     });
   }
+  // 单对象读形态的限制要如实进交付说明（非阻断，但不得被读成"已证明"）。
+  const implementedIds = new Set(implemented.map((entry) => entry.operation_id));
+  for (const operation of databaseOperations) {
+    const envelope = operation.response_envelope ?? {};
+    if (!implementedIds.has(operation.operation_id) || (envelope.data_path ?? null) !== null || envelope.payload_kind !== "object") continue;
+    writer.addGap({
+      id: `G5-object-read-evidence-${operation.operation_id}`.slice(0, 120),
+      what: `单对象读 ${operation.operation_id} 的响应根形态证据偏弱。`,
+      why:
+        `response_envelope.data_path 为 ${JSON.stringify(envelope.data_path ?? null)}（${envelope.evidence_level ?? "NOT_PROVEN"}）；` +
+        `生成依据是 payload_path=${JSON.stringify(envelope.payload_path)} 的证据等级 ${envelope.payload_evidence_level}（DERIVED 为由响应样本推出，非直接断言）；` +
+        `信封常量取自 ${envelope.constants_evidence?.sample_count ?? "未知"} 个样本，不能断言恒定。` +
+        "header 绑定无法区分是请求头、会话派生还是常量，生成代码按请求头取值，缺失时 400，未当常量。",
+      impact: "按 id 读取在样本范围内成立；其他数据形态下的响应结构未验证。",
+      owner_stage: "spec-analyzer / collector（补采多样本）",
+      blocking: false,
+    });
+    for (const limit of operation.behavior_limits ?? []) {
+      if (limit.kind !== "no_absence_response_observed") continue;
+      writer.addGap({
+        id: `G5-absence-response-${operation.operation_id}`.slice(0, 120),
+        what: `操作 ${operation.operation_id} 缺失行时的响应没有观察（${limit.evidence_level}）。`,
+        why: limit.detail,
+        impact: "生成代码在查不到行时返回 501 + NOT_PROVEN 说明，而不是编造的业务响应；真实目标的缺失行响应未知。",
+        owner_stage: "collector（补采不存在 id 的响应）/ spec-analyzer",
+        blocking: false,
+      });
+    }
+  }
   if (architecture.frontend && !frontend.generated) {
     writer.addGap({
       id: "G3-frontend-not-generated",
