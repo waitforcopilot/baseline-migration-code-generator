@@ -449,3 +449,16 @@ $ npm test
 - 本机库副本 `cg_demo01_112_w`：`generate --verify --allow-write-verification --verify-session-user 9001`（`out-demo01-112-p12b-session-verify`）退出 0，status complete；install/typecheck/build 退出码 0；7 个验收用例全部 passed（顺序已变为 get→page→create→update→delete），10 个被拒/未观察形态负向检查 passed；汇总 verdict 为 `partial`，仅因活性检查未执行（`missing_required: [liveness]`，未提供 `--liveness-mutate/--liveness-undo`，且探针 get(3474) 在 delete 之后已无法作为有效基线）。原始 socket（按字节解块）13/13：1e20、非整数毫秒、数组 name、超长 name、UTF-8 NBSP 会话头（C2 A0 及“1”+C2 A0）→ 400 且 general log 中该表 0 条 Execute；合法 create/update(birthday=-1)/delete 成功；不存在与已删 id → 501 且 0 条写 Execute。
 - 清理：副本库已 DROP；`cg_demo01_112` CHECKSUM TABLE 前后均为 1751551573，45 行不变；mysqld 用 `mysqladmin -uroot shutdown` 关闭，33306 无监听、进程消失；general.log、verify 目录的 node_modules 已删，`.env.local` 不存在。
 - 风险：活性检查仍未对写路径验证；时间戳上界 .499 的取舍；会话头可见 ASCII 规则对真实会话 id 含空格/非 ASCII 的系统会过严；null 仅在列声明可空时放行，其余 null 一律 400（比旧行为更严）；未经独立审计。
+
+---
+
+# 前端页面：取数请求头、显式空列、不写死数据行（2026-10-19，编码者 Claude Sonnet 5.5；governance-lite：本地 npm test + 一次回归运行，无独立审计）
+
+- 写后读回链已被用户叫停并丢弃，未保留；头守卫与写路径冻结，未改动。
+- 页面取数请求带驱动操作的 header 绑定默认值（Spec 观察值，可被架构 `frontend.request_headers` 覆盖），并产生非阻断缺口 `G3-frontend-header-default-<头名>`；驱动操作若绑定 session 来源则拒绝生成页面（未声明会话来源 / 页面不得写死会话用户）。
+- 无法证明来源的列：表头与单元格都带 `data-unbound-column` / `title="来源未证明"`，单元格保留 `data-field-unprovable`（verify 的判据未改）。数据行里对不上响应字段的单元格以列位置（`x<横坐标>`）标识，不再把采集到的值（如格式化日期）当表头写进页面。
+- 缺陷修复：Spec 里重复区域内被采集到的 `<tr>` 子区域（样本数据行）原来被逐字写进页面（28 处 `REDACTED` 即来自这些行的名字/简介）；现在不渲染，只记偏差 `repeated_row_regions_not_rendered`。剩余 1 处 `REDACTED` 是页头某控件的 aria-label（静态外壳文案，非数据行）。
+- verify 的 frontend_render 两处修正（判据本身未放宽）：① 对比用的接口请求带页面同样的 header（否则被头守卫 400）；② 静态原文清单排除重复区域内的行子区域（否则是在要求页面写死样本数据）；“已证明字段必须渲染”只统计页面驱动操作自己的重复结构（侧边栏菜单字段来自另一个未生成的接口）。
+- `npm test`（见最终报告）；不启用前端的架构生成的 `project/` 与 `out-demo01-112-count-session` 逐文件相同。
+- 本机库只读 `generate --verify`（`out-demo01-112-fe2-verify`）：退出 0，summary verdict passed，frontend_render passed（20 行 = 接口 20 行，首行 id=3476），读活性 passed；库校验和前后均为 3448341657。
+- 限制：Spec 只证明了 `id` 一列的数据绑定（名字/性别/简介等的值相等旁证未被证实，采集文本还被脱敏），所以页面只渲染编号，其余列留空或不出现，名字（own-r112-*）不会显示；行内操作控件不在页面上；demo02、demo03 的 Spec 取数操作未生成，整页拒绝。

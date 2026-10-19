@@ -295,8 +295,15 @@ function renderRepeating({ component, deviations }) {
   const staticLabels = component.labels.filter(
     (label) => !label.data_binding.bound && label.data_binding.reason === "no_matching_field_value" && label.rect,
   );
-  const minY = staticLabels.length > 0 ? Math.min(...staticLabels.map((label) => label.rect.y)) : null;
-  const headerLabels = staticLabels
+  // 表头只可能在区域顶部那一行：离区域顶边超过一行高度的未绑定文案是某一数据行里
+  // 没能对上响应字段的单元格（例如格式化后的日期），不是表头 —— 把它当表头会把采集到的
+  // 数据值写死在表头位置。
+  const HEADER_BAND = 60;
+  const topBand = component.rect ? (label) => label.rect.y - component.rect.y <= HEADER_BAND : () => true;
+  const headerCandidates = staticLabels.filter(topBand);
+  const dataCells = staticLabels.filter((label) => !topBand(label));
+  const minY = headerCandidates.length > 0 ? Math.min(...headerCandidates.map((label) => label.rect.y)) : null;
+  const headerLabels = headerCandidates
     .filter((label) => minY !== null && Math.abs(label.rect.y - minY) < 4)
     .sort((left, right) => left.rect.x - right.rect.x);
   // 表头列与数据列按**实测横向位置**对齐。有表头但没有可证明字段的那一列
@@ -331,11 +338,32 @@ function renderRepeating({ component, deviations }) {
         "（很可能是由某个字段派生出的展示值）。生成页面保留该列但留空，不猜映射。",
     });
   }
+  // 数据行里没能对上响应字段的单元格：按横向位置聚成列，以列位置（而不是采集到的值）标识，
+  // 页面上渲染成显式空列，不把采集到的数据文本写进页面。
+  const claimedX = [...columns.map((column) => column.header?.rect?.x), ...fieldColumns.map((candidate) => candidate.x)].filter((x) => Number.isFinite(x));
+  const orphanColumns = [];
+  for (const cell of dataCells.sort((left, right) => left.rect.x - right.rect.x)) {
+    const x = Math.round(cell.rect.x);
+    if (claimedX.some((claimed) => Math.abs(claimed - cell.rect.x) <= 120)) continue;
+    if (orphanColumns.some((orphan) => Math.abs(orphan.x - x) <= 4)) continue;
+    orphanColumns.push({ x, header: null, field: null, unboundId: `x${x}` });
+  }
+  for (const orphan of orphanColumns) {
+    deviations.push({
+      kind: "column_without_provable_field",
+      component_id: component.component_id,
+      text: orphan.unboundId,
+      note:
+        `数据行里 x=${orphan.x} 处有内容，但无法证明它来自任何响应字段（可能是格式化后的展示值）；` +
+        "页面保留该列但留空并显式标记，不把采集到的值写进页面。",
+    });
+  }
   // 没被任何表头认领的字段仍然要渲染，附在最后。
   const trailing = fieldColumns.filter((candidate) => !usedFields.has(candidate.field)).map((candidate) => ({ header: null, field: candidate.field }));
+  const withOrphans = (list) => [...list, ...orphanColumns];
   return {
     fields,
-    columns: headerLabels.length > 0 ? [...columns, ...trailing] : fieldColumns.map((candidate) => ({ header: null, field: candidate.field })),
+    columns: withOrphans(headerLabels.length > 0 ? [...columns, ...trailing] : fieldColumns.map((candidate) => ({ header: null, field: candidate.field }))),
     cellStyle,
     headerLabels,
     arrayPath: structure.array_path,
@@ -359,18 +387,24 @@ function renderComponent({ component, tree, behaviors, deviations, implementedOp
     const isTable = tag === "table";
     const rowTag = isTable ? "tr" : "div";
     const cellTag = isTable ? "td" : "span";
-    if (headerLabels.length > 0) {
+    if (headerLabels.length > 0 || columns.some((column) => column.unboundId)) {
       const headCellTag = isTable ? "th" : "span";
       if (isTable) lines.push(`${pad}  <thead>`);
       lines.push(`${pad}  ${isTable ? "  <tr>" : "<div data-header-row=\"\">"}`);
       for (const column of columns) {
+        if (column.unboundId) {
+          lines.push(`${pad}    <${headCellTag} data-unbound-column=${jsx(column.unboundId)} title="来源未证明" />`);
+          continue;
+        }
         if (!column.header) {
           lines.push(`${pad}    <${headCellTag} data-header-missing="" />`);
           continue;
         }
         const headStyle = labelStyleObject(column.header);
         const headStyleAttribute = Object.keys(headStyle).length > 0 ? ` style={${JSON.stringify(headStyle)}}` : "";
-        lines.push(`${pad}    <${headCellTag}${headStyleAttribute}>{${jsx(column.header.text)}}</${headCellTag}>`);
+        // 来源未证明的列：表头也带显式标记，不让缺口只存在于单元格里。
+        const unbound = column.field === null ? ` data-unbound-column=${jsx(column.header.text)} title="来源未证明"` : "";
+        lines.push(`${pad}    <${headCellTag}${unbound}${headStyleAttribute}>{${jsx(column.header.text)}}</${headCellTag}>`);
       }
       lines.push(`${pad}  ${isTable ? "  </tr>" : "</div>"}`);
       if (isTable) lines.push(`${pad}  </thead>`);
@@ -383,7 +417,7 @@ function renderComponent({ component, tree, behaviors, deviations, implementedOp
       const cellStyleAttribute = Object.keys(cellStyle).length > 0 ? ` style={${JSON.stringify(cellStyle)}}` : "";
       if (column.field === null) {
         // 这一列的内容没有可证明的来源 —— 留空并标出来，不填猜测值。
-        lines.push(`${rowPad}      <${cellTag} data-field-unprovable=${jsx(column.header?.text ?? "")}${cellStyleAttribute} />`);
+        lines.push(`${rowPad}      <${cellTag} data-field-unprovable=${jsx(column.unboundId ?? column.header?.text ?? "")} data-unbound-column=${jsx(column.unboundId ?? column.header?.text ?? "")} title="来源未证明"${cellStyleAttribute} />`);
         continue;
       }
       lines.push(`${rowPad}      <${cellTag} data-field=${jsx(column.field)}${cellStyleAttribute}>{String(row[${jsx(column.field)}] ?? "")}</${cellTag}>`);
@@ -416,7 +450,20 @@ function renderComponent({ component, tree, behaviors, deviations, implementedOp
     lines.push(`${pad}  ${renderControl({ control, component, behaviors, deviations, implementedOperations, assetMarkup, wiring })}`);
   }
 
-  for (const child of tree.childrenOf.get(component.component_id) ?? []) {
+  // 重复区域里的子区域是被采集到的**数据行**（例如每个 <tr> 一个区域）：它们的内容就是 .map() 要渲染的数据，
+  // 不能再逐字写进页面（那会把采集到的样本行写死）。只记偏差，不渲染。
+  const rowChildren = component.repeating_structure?.is_repeating ? tree.childrenOf.get(component.component_id) ?? [] : [];
+  if (rowChildren.length > 0) {
+    deviations.push({
+      kind: "repeated_row_regions_not_rendered",
+      component_id: component.component_id,
+      text: `${rowChildren.length} 个子区域`,
+      note:
+        `重复区域 ${component.component_id} 内有 ${rowChildren.length} 个被采集到的数据行子区域，其文案与控件是样本数据，` +
+        "不写进页面；数据行只来自接口响应。行内操作控件（修改/删除等）因此不在页面上，属于缺口。",
+    });
+  }
+  for (const child of rowChildren.length > 0 ? [] : tree.childrenOf.get(component.component_id) ?? []) {
     lines.push(
       renderComponent({ component: child, tree, behaviors, deviations, implementedOperations, assetMarkup, wiring, depth: depth + 1 }),
     );
@@ -430,7 +477,17 @@ function renderComponent({ component, tree, behaviors, deviations, implementedOp
  * 生成页面。
  * @returns {{ source: string|null, deviations: Array, driving_operation: string|null, refusal: string|null }}
  */
-export function emitPageFile({ componentsSpec, behaviorsSpec, apiOperations, implementedOperationIds, routePath, assetMarkup = new Map() }) {
+export function emitPageFile({
+  componentsSpec,
+  behaviorsSpec,
+  apiOperations,
+  implementedOperationIds,
+  routePath,
+  assetMarkup = new Map(),
+  databaseOperations = [],
+  requestHeaderOverrides = {},
+  sessionHeader = null,
+}) {
   const deviations = [];
   const implementedOperations = new Set(implementedOperationIds);
   const components = componentsSpec.components ?? [];
@@ -463,6 +520,58 @@ export function emitPageFile({ componentsSpec, behaviorsSpec, apiOperations, imp
   const drivingApi = apiOperations.find((operation) => operation.operation_id === drivingOperationId);
   if (!drivingApi) {
     return { source: null, deviations, driving_operation: drivingOperationId, refusal: "找不到取数操作的 API 契约。" };
+  }
+
+  // ---- 取数请求头：来自驱动操作的 header 绑定（Spec 观察到的值），可被架构输入覆盖 ----
+  const drivingDb = databaseOperations.find((operation) => operation.operation_id === drivingOperationId) ?? null;
+  const headerBindings = (drivingDb?.parameter_bindings ?? []).filter((binding) => binding.source === "header");
+  if ((drivingDb?.parameter_bindings ?? []).some((binding) => binding.source === "session")) {
+    return {
+      source: null,
+      deviations,
+      driving_operation: drivingOperationId,
+      refusal: sessionHeader
+        ? `页面取数操作 ${drivingOperationId} 绑定了会话来源（session），页面不能写死会话用户；不生成页面。`
+        : `页面取数操作 ${drivingOperationId} 绑定了会话来源（session），但架构未声明会话来源（session.user_id）；不补默认身份，不生成页面。`,
+    };
+  }
+  const requestHeaders = {};
+  for (const name of [...new Set(headerBindings.map((binding) => String(binding.source_path).toLowerCase()))]) {
+    const override = requestHeaderOverrides[name];
+    const observed = headerBindings.find((binding) => String(binding.source_path).toLowerCase() === name)?.value;
+    const value = override !== undefined ? override : observed;
+    if (value === null || value === undefined || String(value) === "") {
+      return {
+        source: null,
+        deviations,
+        driving_operation: drivingOperationId,
+        refusal: `页面取数操作 ${drivingOperationId} 需要请求头 ${name}，Spec 没有观察值，架构输入 frontend.request_headers 也没有提供；不生成页面。`,
+      };
+    }
+    requestHeaders[name] = String(value);
+    deviations.push({
+      kind: "frontend_header_default",
+      gap_id: `G3-frontend-header-default-${name}`,
+      component_id: null,
+      text: name,
+      note:
+        override !== undefined
+          ? `页面请求携带架构输入 frontend.request_headers 提供的 ${name} 值；换环境需改架构输入后重新生成。`
+          : `页面请求携带采集时观察到的 ${name} 值；Spec 无法区分它是请求头、会话派生还是常量；换环境需改架构输入 frontend.request_headers 并重新生成。`,
+      impact: `页面取数请求的 ${name} 是写进前端代码的默认值，不是登录态；值不对时后端按头守卫返回 400。`,
+    });
+  }
+  for (const name of Object.keys(requestHeaderOverrides)) {
+    if (!(name in requestHeaders)) {
+      deviations.push({
+        kind: "frontend_header_override_unused",
+        gap_id: `G3-frontend-header-override-unused-${name}`,
+        component_id: null,
+        text: name,
+        note: `架构输入 frontend.request_headers 提供了 ${name}，但页面取数操作的 Spec 没有绑定这个头，未使用。`,
+        impact: "无；该覆盖值没有进入生成的页面。",
+      });
+    }
   }
 
   const tree = buildComponentTree(components);
@@ -523,6 +632,8 @@ const DATA_PATH = ${jsx(requestUrl.pathname)};
 const BASE_QUERY = ${jsx(baseQuery.toString())};
 const PAGE_PARAM = ${jsx(wiring.pageParam)} as string | null;
 const FIRST_PAGE = ${Number(firstPage)};
+// 取数操作的 header 绑定：采集时观察到的值（或架构输入的覆盖值），不是登录态；见交付缺口 G3-frontend-header-default-*。
+const REQUEST_HEADERS: Record<string, string> = ${JSON.stringify(requestHeaders)};
 
 /** 请求地址由页码与已应用的筛选拼出；不再固定为采集样本的 URL。 */
 function buildEndpoint(page: number, filters: Record<string, string>): string {
@@ -554,7 +665,7 @@ export default function Page() {
 
   const load = useCallback(async (targetPage: number, filters: Record<string, string>) => {
     try {
-      const response = await fetch(buildEndpoint(targetPage, filters), { headers: { accept: "application/json" } });
+      const response = await fetch(buildEndpoint(targetPage, filters), { headers: { accept: "application/json", ...REQUEST_HEADERS } });
       if (!response.ok) {
         // 后端拒绝（例如 501 未支持的请求形态）必须显示出来，不能静默留空。
         setError(\`data request failed: HTTP \${response.status}\`);
@@ -589,6 +700,7 @@ ${body}
     deviations,
     driving_operation: drivingOperationId,
     data_endpoint: `${requestUrl.pathname}${query}`,
+    request_headers: requestHeaders,
     refusal: null,
   };
 }

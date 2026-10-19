@@ -40,6 +40,18 @@ function requireString(value, label) {
   return value.trim();
 }
 
+function normalizeRequestHeaders(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) fail("frontend.request_headers 必须是 { 头名: 值 } 对象");
+  const out = {};
+  for (const [name, headerValue] of Object.entries(value)) {
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) fail(`frontend.request_headers 里的头名不合法：${JSON.stringify(name)}`);
+    if (typeof headerValue !== "string") fail(`frontend.request_headers.${name} 必须是字符串`);
+    out[name.toLowerCase()] = headerValue;
+  }
+  return out;
+}
+
 export function loadArchitecture(path) {
   const absolute = resolve(path);
   if (!existsSync(absolute)) fail(`no such architecture file: ${absolute}`);
@@ -123,7 +135,14 @@ export function loadArchitecture(path) {
       },
       migrations_allowed: database.migrations_allowed === true,
     },
-    frontend: frontend ? { framework: requireString(frontend.framework, "frontend.framework"), route_path: typeof frontend.route_path === "string" ? frontend.route_path : "/" } : null,
+    frontend: frontend
+      ? {
+          framework: requireString(frontend.framework, "frontend.framework"),
+          route_path: typeof frontend.route_path === "string" ? frontend.route_path : "/",
+          // 可选：页面取数请求头的覆盖值（name → value）。默认值取 Spec 观察到的 header 绑定值。
+          request_headers: normalizeRequestHeaders(frontend.request_headers),
+        }
+      : null,
     session,
     package_manager: typeof raw.package_manager === "string" ? raw.package_manager : "npm",
     notes: typeof raw.notes === "string" ? raw.notes : null,

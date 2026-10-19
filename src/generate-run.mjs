@@ -179,6 +179,9 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
         apiOperations: input.apiOperations,
         implementedOperationIds: implemented.map((entry) => entry.operation_id),
         routePath: architecture.frontend.route_path,
+        databaseOperations,
+        requestHeaderOverrides: architecture.frontend.request_headers ?? {},
+        sessionHeader: architecture.session?.user_id?.header ?? null,
       });
       if (page.source) {
         const relative = `project/${pageFilePath(architecture.frontend.route_path)}`;
@@ -191,6 +194,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
           file: relative,
           driving_operation: page.driving_operation,
           data_endpoint: page.data_endpoint,
+          request_headers: page.request_headers,
           reason: null,
           deviations: page.deviations,
         };
@@ -355,11 +359,11 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
   for (const deviation of frontend.deviations ?? []) {
     if (deviation.kind === "semantic_name_missing") continue;
     writer.addGap({
-      id: `G3-${deviation.kind}-${deviation.component_id ?? "page"}-${deviation.control_index ?? deviation.text ?? ""}`.slice(0, 90),
+      id: deviation.gap_id ?? `G3-${deviation.kind}-${deviation.component_id ?? "page"}-${deviation.control_index ?? deviation.text ?? ""}`.slice(0, 90),
       what: `前端偏差（${deviation.kind}）：${deviation.control_identity ?? deviation.text ?? deviation.component_id}`,
       why: deviation.note,
-      impact: "页面在这一处没有还原目标的行为/内容。",
-      owner_stage: "collector（补采）/ spec-analyzer（补证据）",
+      impact: deviation.impact ?? "页面在这一处没有还原目标的行为/内容。",
+      owner_stage: deviation.gap_id ? "项目组架构（前端请求配置）/ spec-analyzer（补证 header 来源）" : "collector（补采）/ spec-analyzer（补证据）",
       blocking: false,
     });
   }

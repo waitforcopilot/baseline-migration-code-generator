@@ -20,6 +20,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { buildComponentTree } from "../adapters/nextjs-mysql/emit-page.mjs";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -238,7 +239,8 @@ async function verifyFrontendRender({ base, routePath, componentsSpec, frontend,
       };
     });
 
-    const expected = await fetch(`${base}${dataEndpoint}`, { signal: AbortSignal.timeout(20_000) })
+    // 比对用的接口请求必须与页面自己发出的请求一致（同样的 header 绑定默认值），否则被头守卫 400 拒绝就“取不到响应”。
+    const expected = await fetch(`${base}${dataEndpoint}`, { headers: frontend?.request_headers ?? {}, signal: AbortSignal.timeout(20_000) })
       .then((response) => response.json())
       .catch(() => null);
     const expectedList = Array.isArray(expected?.data?.list) ? expected.data.list : null;
@@ -249,8 +251,22 @@ async function verifyFrontendRender({ base, routePath, componentsSpec, frontend,
 
     // 1. 静态外壳原文（排除重复行内容）
     const staticTexts = [];
+    // 重复区域内部被采集到的行子区域（每个 <tr> 一个区域）的文案是样本数据，不是静态外壳：
+    // 页面不允许把它们写死（数据行只来自接口响应），所以这里也不能要求页面上有这些文案。
+    const tree = buildComponentTree(componentsSpec.components ?? []);
+    const rowRegionIds = new Set();
+    for (const component of componentsSpec.components ?? []) {
+      if (!component.repeating_structure?.is_repeating) continue;
+      const stack = [...(tree.childrenOf.get(component.component_id) ?? [])];
+      while (stack.length > 0) {
+        const next = stack.pop();
+        rowRegionIds.add(next.component_id);
+        stack.push(...(tree.childrenOf.get(next.component_id) ?? []));
+      }
+    }
     for (const component of componentsSpec.components ?? []) {
       if (!component.is_dom_container) continue;
+      if (rowRegionIds.has(component.component_id)) continue;
       if (component.repeating_structure?.is_repeating) {
         // 重复区域里只有表头是静态外壳；行内容是数据。
         continue;
@@ -286,6 +302,9 @@ async function verifyFrontendRender({ base, routePath, componentsSpec, frontend,
       const renderedFields = new Set(rendered.first_row.map((cell) => cell.field));
       const boundFields = new Set();
       for (const component of componentsSpec.components ?? []) {
+        // 只要求页面驱动操作自己的重复结构的字段；别的操作（例如侧边栏菜单来自另一个接口）的字段
+        // 不在这个页面的取数响应里，页面也没有生成那个操作。
+        if (frontend?.driving_operation && component.repeating_structure?.operation_id !== frontend.driving_operation) continue;
         for (const field of component.repeating_structure?.fields ?? []) boundFields.add(field.field);
       }
       const notRendered = [...boundFields].filter((field) => !renderedFields.has(field));
