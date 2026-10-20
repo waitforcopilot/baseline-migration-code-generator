@@ -40,6 +40,19 @@ function requireString(value, label) {
   return value.trim();
 }
 
+function normalizeListLimits(value) {
+  if (value === undefined || value === null) return null;
+  const max = value.max_elements;
+  if (!Number.isInteger(max) || max < 1) fail("list_limits.max_elements 必须是正整数");
+  return { max_elements: max };
+}
+
+function normalizeFrontendMode(value) {
+  if (value === undefined || value === null) return "visual";
+  if (value !== "visual" && value !== "functional") fail(`frontend.mode 只支持 "visual" 或 "functional"，收到 ${JSON.stringify(value)}`);
+  return value;
+}
+
 function normalizeRequestHeaders(value) {
   if (value === undefined || value === null) return {};
   if (typeof value !== "object" || Array.isArray(value)) fail("frontend.request_headers 必须是 { 头名: 值 } 对象");
@@ -141,9 +154,13 @@ export function loadArchitecture(path) {
           route_path: typeof frontend.route_path === "string" ? frontend.route_path : "/",
           // 可选：页面取数请求头的覆盖值（name → value）。默认值取 Spec 观察到的 header 绑定值。
           request_headers: normalizeRequestHeaders(frontend.request_headers),
+          // visual（默认，视觉组件 Spec 驱动）| functional（由已生成的后端操作直接派生 CRUD 页面）
+          mode: normalizeFrontendMode(frontend.mode),
         }
       : null,
     session,
+    // 可选：列表参数（comma_list_to_in_list）的元素个数上限，覆盖生成器的保守默认值。
+    list_limits: normalizeListLimits(raw.list_limits),
     package_manager: typeof raw.package_manager === "string" ? raw.package_manager : "npm",
     notes: typeof raw.notes === "string" ? raw.notes : null,
   };

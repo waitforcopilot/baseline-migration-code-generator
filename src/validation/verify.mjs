@@ -186,6 +186,67 @@ async function assertRefusedShapes({ base, refusedShapes }) {
  *
  * 浏览器不可用时返回 not_run 并写明原因 —— 不伪装通过。
  */
+/**
+ * 功能性页面（frontend.mode = functional）的渲染检查：真浏览器打开页面，行数与接口一致、
+ * 声明的控件都在、没有错误块和控制台报错。写交互由端到端脚本在副本库上另验，这里只读。
+ */
+async function verifyFunctionalPage({ base, routePath, frontend, dataEndpoint }) {
+  const url = `${base}${routePath}`;
+  let chromium;
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch (error) {
+    return { url, verdict: "not_run", problems: [], note: `playwright 不可解析，未执行功能性页面检查：${String(error?.message ?? error)}` };
+  }
+  let browser = null;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (error) {
+    return { url, verdict: "not_run", problems: [], note: `chromium 无法启动，未执行功能性页面检查：${String(error?.message ?? error)}` };
+  }
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+    const consoleErrors = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.waitForSelector("[data-row]", { timeout: 15_000 }).catch(() => {});
+    const rendered = await page.evaluate((controls) => ({
+      rows: document.querySelectorAll("[data-row]").length,
+      error: document.querySelector("[data-testid=message]")?.textContent ?? null,
+      present: Object.fromEntries(controls.map((name) => [name, document.querySelectorAll(`[data-testid="${name}"]`).length])),
+    }), (frontend.controls ?? []).filter((name) => !["create-submit", "edit-submit"].includes(name)));
+    const expected = await fetch(`${base}${dataEndpoint}`, { headers: frontend.request_headers ?? {}, signal: AbortSignal.timeout(20_000) }).then((response) => response.json()).catch(() => null);
+    const expectedRows = Array.isArray(expected?.data?.list) ? expected.data.list.length : null;
+    const problems = [];
+    if (rendered.error) problems.push(`页面显示错误：${rendered.error}`);
+    for (const message of consoleErrors) problems.push(`浏览器控制台报错：${message}`);
+    if (expectedRows === null) problems.push("取不到用于比对的接口响应，无法验证行渲染");
+    else if (rendered.rows !== expectedRows) problems.push(`渲染出 ${rendered.rows} 行，接口返回 ${expectedRows} 行`);
+    const rowControls = new Set(["edit", "delete"]);
+    for (const [name, count] of Object.entries(rendered.present)) {
+      if (count === 0 && !(rowControls.has(name) && rendered.rows === 0)) problems.push(`声明的控件 ${name} 没有渲染出来`);
+    }
+    return {
+      url,
+      data_endpoint: dataEndpoint,
+      mode: "functional",
+      rendered_rows: rendered.rows,
+      expected_rows: expectedRows,
+      controls_present: rendered.present,
+      console_errors: consoleErrors,
+      verdict: problems.length === 0 ? "passed" : "failed",
+      problems,
+      coverage_note: "功能性页面的只读渲染检查：行数、声明的控件、无错误块。点击后的读写交互不在本检查范围内，由副本库上的端到端脚本验证。",
+    };
+  } catch (error) {
+    return { url, verdict: "failed", problems: [`功能性页面检查异常：${String(error?.message ?? error)}`] };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
 async function verifyFrontendRender({ base, routePath, componentsSpec, frontend, dataEndpoint }) {
   const url = `${base}${routePath}`;
   let chromium;
@@ -440,7 +501,9 @@ export async function verifyAgainstDatabase({
 
     results.refused_shape_checks = await assertRefusedShapes({ base, refusedShapes });
 
-    if (frontend?.generated && componentsSpec) {
+    if (frontend?.generated && frontend.mode === "functional") {
+      results.frontend_render = await verifyFunctionalPage({ base, routePath: frontend.route_path, frontend, dataEndpoint: frontend.data_endpoint });
+    } else if (frontend?.generated && componentsSpec) {
       results.frontend_render = await verifyFrontendRender({
         base,
         routePath: frontend.route_path,

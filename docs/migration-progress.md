@@ -462,3 +462,21 @@ $ npm test
 - `npm test`（见最终报告）；不启用前端的架构生成的 `project/` 与 `out-demo01-112-count-session` 逐文件相同。
 - 本机库只读 `generate --verify`（`out-demo01-112-fe2-verify`）：退出 0，summary verdict passed，frontend_render passed（20 行 = 接口 20 行，首行 id=3476），读活性 passed；库校验和前后均为 3448341657。
 - 限制：Spec 只证明了 `id` 一列的数据绑定（名字/性别/简介等的值相等旁证未被证实，采集文本还被脱敏），所以页面只渲染编号，其余列留空或不出现，名字（own-r112-*）不会显示；行内操作控件不在页面上；demo02、demo03 的 Spec 取数操作未生成，整页拒绝。
+
+---
+
+# 功能性页面生成（`frontend.mode: "functional"`）（2026-10-19，编码者 Claude Sonnet 5.5；governance-lite：本地 npm test + 回归运行，无独立审计）
+
+- 新增 `emit-functional-page.mjs`：由已生成的后端操作派生查询/重置/分页/新增/修改/删除（批量删除仅在有对应已生成操作时渲染，目前没有）的 CRUD 页面；未生成的操作不渲染控件并写 `G3-functional-*` 缺口；会话头必须由架构 `frontend.request_headers` 显式给值（配置值，非登录用户）。说明见 `docs/frontend-functional.md`。默认 `visual` 模式输出与之前逐文件相同（回归已验证）。
+- 本机库副本 `cg_demo01_fn` 上的 Playwright 端到端 22/22 通过：列表、按名字/性别/创建时间区间查询、组合查询不发请求、重置、翻页、新增→修改→删除；general log 里 INSERT/UPDATE 带标记、会话值 9001、tenant_id=1，删除后 deleted=1。副本库已 DROP，原库 `cg_demo01_112` 校验和仍为 3448341657。
+- 限制：无失败文案、无登录、一次一个过滤条件、列头文案按列序对应；批量删除待 spec-analyzer 提供 delete-list 的可生成 Spec。
+
+---
+
+# 批量删除：列表参数展开 `comma_list_to_in_list`（2026-10-20，编码者 Claude Sonnet 5.5；governance-lite：本地 npm test + 回归运行，无独立审计）
+
+- 路由：请求侧变换 `comma_list_to_in_list`（仅 query 来源）。按分隔符拆分、逐元素 trim，元素类型沿用被绑定列（整数列 → 复用规范整数判定）；`IN (?, ?, …)` 个数由请求决定。SQL 之前 400：空/空白/空元素/非规范整数/重复/超安全整数/多值参数/超上限（默认 100，架构可选 `list_limits.max_elements` 覆盖；上限是生成器的保守取值，不是目标行为）。缺参数由已有的请求形状守卫返回 501（冻结行为，未改）。写前读取行数必须等于元素数才执行写；0 行或部分存在 → 501 `absence response not observed`，不做部分写。头守卫、`server_now`、会话来源沿用已有机制。
+- 缺口 `G5-list-param-<op>`（observed_length、元素类型、上限、重复/空/部分存在均为生成器取舍）；`G5-write-route-<op>` 补批量语义。
+- 功能性页面：批量删除操作有 Spec 列表绑定时渲染行首复选框（`data-action="select-row"`）和“批量删除”按钮（`data-action="batch-delete"`，未选中禁用，成功后刷新并清空选择，参数名取列表绑定的 source_path），不再有 `G3-functional-batch-delete-missing`。
+- 验证：`npm test` 104 tests / 103 pass / 0 fail / 1 skip；变异（去掉行数等于元素数、重复检查、上限、规范整数检查、空元素检查、占位符个数、页面写死 ids）各使对应测试失败。副本库 Playwright 端到端 21/21（新增两条→勾选→批量删除→deleted=1、updater=9001、update_time 为当前时间；general log 的 SELECT/UPDATE IN 列表与 tenant_id=1；空/重复/abc/空元素→400 且 0 次 Execute；存在+不存在→501 且存在的行未删、只有 SELECT；缺会话头→400）。副本库已 DROP，`cg_demo01_112` 校验和仍为 3448341657。
+- 限制：Spec 只观察到长度 2；失败路径与部分存在的目标行为未观察（NOT_PROVEN）；仅 query 来源与整数列；单次请求内无事务（逐条自动提交，沿用 Spec）。

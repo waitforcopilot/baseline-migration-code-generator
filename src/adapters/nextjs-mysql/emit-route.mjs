@@ -23,6 +23,7 @@ export const SUPPORTED_REQUEST_TRANSFORMS = new Set([
   "like_suffix",
   "epoch_ms_to_mysql_datetime",
   "iso8601_to_mysql_datetime",
+  "comma_list_to_in_list",
   "server_now",
   "page_offset",
 ]);
@@ -119,6 +120,32 @@ function readColumn(rowExpression, column, transform, transformArgs = null) {
 }
 
 /**
+ * 列表绑定的元素类型：沿用被绑定列的类型。`<col> IN (:ph)` 找列，再用 database-schema 的列声明判断；
+ * 整数列 → "integer"（元素必须是规范整数）。没有列声明时，只有观察到的元素全是规范整数才按整数处理。
+ * 其它情况返回 null（拒绝，不猜）。
+ */
+/** 列表参数的元素个数上限默认值：Spec 只观察到长度 2，这是生成器的保守取值，不是目标行为。 */
+export const DEFAULT_LIST_MAX_ELEMENTS = 100;
+
+export function listElementType(operation, binding, columnSchema = new Map()) {
+  let column = null;
+  for (const statement of operation.statements ?? []) {
+    const match = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s+IN\\s*\\(\\s*:${binding.placeholder}\\s*\\)`, "i").exec(statement.parameterized_sql ?? "");
+    if (match) {
+      column = match[1].toLowerCase();
+      break;
+    }
+  }
+  if (!column) return null;
+  for (const table of operation.allowed_tables ?? []) {
+    const declaration = columnSchema.get(`${String(table).toLowerCase()}.${column}`);
+    if (declaration) return /^(tinyint|smallint|mediumint|int|integer|bigint)\b/i.test(String(declaration.data_type ?? "")) ? "integer" : null;
+  }
+  const observed = binding.observed_elements ?? [];
+  return observed.length > 0 && observed.every((element) => CANONICAL_INTEGER.test(String(element))) ? "integer" : null;
+}
+
+/**
  * 检查一个操作是否可以生成。返回拒绝理由列表；空数组表示可生成。
  * @param {object} operation database-operations 里的操作
  * @param {object} [api] 对应的 api-operations 条目（用于二进制响应判断）
@@ -141,6 +168,21 @@ export function refusalReasons(operation, api = null, context = {}) {
     }
     if (binding.transform === "iso8601_to_mysql_datetime" && binding.transform_args?.naive_wall_clock !== true) {
       reasons.push("请求侧 transform 未实现：iso8601_to_mysql_datetime 的带时区形态（仅实现 Spec 观察到的 naive_wall_clock 墙钟原样）");
+    }
+    if (binding.transform === "comma_list_to_in_list") {
+      if (binding.source !== "query") {
+        reasons.push(`请求侧 transform 未实现：comma_list_to_in_list 目前只支持 query 来源（收到 ${binding.source}）`);
+      } else if (listElementType(operation, binding, context.columnSchema) === null) {
+        reasons.push(`请求侧 transform 未实现：comma_list_to_in_list 的元素类型（被绑定列的类型）不是整数，或无法确定列类型`);
+      }
+      for (const statement of operation.statements ?? []) {
+        let count = 0;
+        replaceNamedSqlParameters(statement.parameterized_sql ?? "", (name) => {
+          if (name === binding.placeholder) count += 1;
+          return "?";
+        });
+        if (count > 1) reasons.push(`请求侧 transform 未实现：列表占位符 :${binding.placeholder} 在同一条语句里出现了 ${count} 次`);
+      }
     }
     if (binding.transform === "epoch_ms_to_mysql_datetime" && !hasUtcOffset(binding.transform_args)) {
       reasons.push(`绑定 ${binding.source}:${binding.source_path} 缺 utc_offset_minutes：不得假设服务器进程时区，拒绝生成`);
@@ -218,7 +260,8 @@ function makeRenderContext(operation, { sessionUserHeader = null } = {}) {
     precomputed: new Map(),
     validations: [],
     clock: new Map(),
-    uses: { clock: false, naive: false, epoch: false },
+    lists: new Map(),
+    uses: { clock: false, naive: false, epoch: false, list: false },
     nextId: 0,
   };
 }
@@ -279,8 +322,15 @@ function bindingExpression(binding, index, ctx) {
   return applyRequestTransform(raw, binding);
 }
 
+/** 带列表占位记号的 SQL → TS 表达式：固定部分是字符串字面量，列表部分在运行时按元素个数展开成 ?, ?, … */
+function sqlLiteral(sql) {
+  const parts = sql.split(/@@LIST:([A-Za-z0-9_]+)@@/);
+  return parts.map((part, index) => (index % 2 === 0 ? JSON.stringify(part) : `inList(${part}.length)`)).join(" + ");
+}
+
 function renderStatement(statement, operation, routeLabel, ctx) {
   const args = [];
+  const listVars = [];
   let unresolved = null;
   let unresolvedReason = null;
   const all = operation.parameter_bindings ?? [];
@@ -313,6 +363,18 @@ function renderStatement(statement, operation, routeLabel, ctx) {
       binding = queue[occurrence];
       index = occurrence;
     }
+    if (binding?.transform === "comma_list_to_in_list") {
+      // 列表参数展开：IN (?, ?, …) 的个数由请求决定，元素已在 SQL 之前校验过。
+      const key = `${binding.source}:${binding.source_path}`;
+      if (!ctx.lists.has(key)) {
+        ctx.lists.set(key, { name: `list_${identifier(binding.source_path)}`, path: binding.source_path, separator: binding.separator ?? "," });
+      }
+      const list = ctx.lists.get(key);
+      ctx.uses.list = true;
+      listVars.push(list.name);
+      args.push(`...${list.name}`);
+      return `@@LIST:${list.name}@@`;
+    }
     // LIMIT/OFFSET 必须绑定预先算好的数字，不能把原始查询串交给 mysql2。
     if (binding?.transform === "page_offset") {
       args.push("offset");
@@ -330,7 +392,7 @@ function renderStatement(statement, operation, routeLabel, ctx) {
     args.push(expression);
     return "?";
   });
-  return { sql, args, unresolved, unresolvedReason, label: routeLabel };
+  return { sql, args, listVars, unresolved, unresolvedReason, label: routeLabel };
 }
 
 function responsePlan(operation) {
@@ -498,6 +560,8 @@ export function headerGuardRules(operation) {
   });
 }
 
+const CANONICAL_INTEGER_SOURCE = CANONICAL_INTEGER.toString();
+
 const HELPERS = {
   clock: `// 把时刻格式化成数据库墙钟字面量（UTC + offsetMinutes）。毫秒不足三位时去掉尾随 0、整秒不带小数，
 // 与采集到的 SQL 字面量同形；小数秒交给 MySQL 按列精度处理，这里不自行舍入。
@@ -524,6 +588,23 @@ function parseNaiveDatetime(raw: string | null): string | null {
   return raw;
 }
 `,
+  list: `// 逗号分隔的列表参数 → 元素数组。元素按分隔符拆开并去首尾空白；每个元素必须是规范整数（沿用被绑定列的类型）、
+// 不重复、个数不超过上限。其它情况返回 error（调用方 400，SQL 之前）。Spec 只观察到长度 2，失败路径没有观察。
+function parseIntegerList(values: string[], separator: string, max: number): { values: string[] } | { error: string } {
+  if (values.length !== 1) return { error: values.length === 0 ? "parameter is missing" : "parameter must appear exactly once" };
+  if (values[0].trim() === "") return { error: "list is empty" };
+  const items = values[0].split(separator).map((item) => item.trim());
+  if (items.some((item) => item === "")) return { error: "list has an empty element" };
+  if (!items.every((item) => ${CANONICAL_INTEGER_SOURCE}.test(item) && Number.isSafeInteger(Number(item)))) return { error: "list elements must be canonical integers" };
+  if (new Set(items).size !== items.length) return { error: "list has duplicate elements" };
+  if (items.length > max) return { error: \`list has more than \${max} elements\` };
+  return { values: items };
+}
+
+function inList(count: number): string {
+  return Array.from({ length: count }, () => "?").join(", ");
+}
+`,
   epoch: `// 请求体里的毫秒时间戳 → 数据库墙钟字面量。必须是有限的安全整数（数字，或十进制整数字符串），
 // 且按 Spec 偏移换算后的墙钟落在 MySQL DATETIME 可表示范围（1000-01-01 00:00:00 ~ 9999-12-31 23:59:59）内；
 // 其它形态返回 null（调用方 400，SQL 之前）。
@@ -545,6 +626,7 @@ function helperSource(uses) {
   if (uses.clock || uses.epoch) parts.push(HELPERS.clock);
   if (uses.naive) parts.push(HELPERS.naive);
   if (uses.epoch) parts.push(HELPERS.epoch);
+  if (uses.list) parts.push(HELPERS.list);
   return parts.length > 0 ? `\n${parts.join("\n")}` : "";
 }
 
@@ -552,27 +634,37 @@ function helperSource(uses) {
  * 缺失行时的响应 Spec 没有观察（behavior_limits.no_absence_response_observed，NOT_PROVEN）。
  * 不编造"对象不存在"的业务体：返回 501 + 明确的"契约未观察"，与未观察请求形态的处理一致。
  */
-function pushAbsenceCheck(lines, rowsVariable) {
+function pushAbsenceCheck(lines, rowsVariable, listVariable = null) {
   lines.push(`    if (${rowsVariable}.length === 0) {`);
   lines.push(`      return Response.json(`);
   lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec has no observation of the response when no row matches" },`);
   lines.push(`        { status: 501 },`);
   lines.push(`      );`);
   lines.push(`    }`);
+  if (listVariable) {
+    // 列表参数：只有请求里的每个元素都对应到一行才继续。部分存在（部分不存在/已删）时目标行为没有观察，
+    // 不做部分写：同样 501，且不执行写语句。
+    lines.push(`    if (${rowsVariable}.length !== ${listVariable}.length) {`);
+    lines.push(`      return Response.json(`);
+    lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "only some of the requested rows match; the Spec has no observation of partial matches, so nothing is written" },`);
+    lines.push(`        { status: 501 },`);
+    lines.push(`      );`);
+    lines.push(`    }`);
+  }
 }
 
 /**
  * 生成一个 Route Handler 文件。
  * @returns {{ source: string, refused: Array }}
  */
-export function emitRouteFile({ method, operations, apiById, refusedOperations = [], session = null, columnSchema = new Map() }) {
+export function emitRouteFile({ method, operations, apiById, refusedOperations = [], session = null, columnSchema = new Map(), listMaxElements = DEFAULT_LIST_MAX_ELEMENTS }) {
   const bodies = [];
   const refused = [];
   const sessionUserHeader = session?.user_id?.source === "request_header" ? session.user_id.header : null;
-  const uses = { clock: false, naive: false, epoch: false };
+  const uses = { clock: false, naive: false, epoch: false, list: false };
 
   for (const operation of operations) {
-    const reasons = refusalReasons(operation, apiById.get(operation.operation_id), { sessionUserHeader });
+    const reasons = refusalReasons(operation, apiById.get(operation.operation_id), { sessionUserHeader, columnSchema });
     if (reasons.length > 0) {
       refused.push({ operation_id: operation.operation_id, reasons });
       continue;
@@ -690,6 +782,14 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       );
       lines.push(`    }`);
     }
+    for (const list of ctx.lists.values()) {
+      // 列表参数在任何 SQL 之前校验：缺失/空/空元素/非规范整数/重复/超上限 → 400。
+      lines.push(`    const ${list.name}Parsed = parseIntegerList(url.searchParams.getAll(${JSON.stringify(list.path)}), ${JSON.stringify(list.separator)}, ${listMaxElements});`);
+      lines.push(`    if ("error" in ${list.name}Parsed) {`);
+      lines.push(`      return Response.json({ error: "invalid list parameter", parameter: ${JSON.stringify(list.path)}, reason: ${list.name}Parsed.error }, { status: 400 });`);
+      lines.push(`    }`);
+      lines.push(`    const ${list.name} = ${list.name}Parsed.values;`);
+    }
     lines.push(...ctx.validations);
     for (const [name, offset] of ctx.clock) {
       // 同一请求内所有 server_now 占位符用同一个时刻。
@@ -698,27 +798,28 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     uses.clock ||= ctx.uses.clock;
     uses.naive ||= ctx.uses.naive;
     uses.epoch ||= ctx.uses.epoch;
+    uses.list ||= ctx.uses.list;
 
     const hasWrite = statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql));
     for (const { statement, index, rendered } of renderedStatements) {
       const isWrite = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql);
       if (isWrite) {
         lines.push(`    const write${index} = await runWrite(`);
-        lines.push(`      ${JSON.stringify(rendered.sql)},`);
+        lines.push(`      ${sqlLiteral(rendered.sql)},`);
         lines.push(`      [${rendered.args.join(", ")}],`);
         lines.push(`      ${JSON.stringify(routeLabel)},`);
         lines.push(`    );`);
         writeIndexByOrder.set(statement.order, index);
       } else {
         lines.push(`    const rows${index} = await runQuery(`);
-        lines.push(`      ${JSON.stringify(rendered.sql)},`);
+        lines.push(`      ${sqlLiteral(rendered.sql)},`);
         lines.push(`      [${rendered.args.join(", ")}],`);
         lines.push(`      ${JSON.stringify(routeLabel)},`);
         lines.push(`    );`);
         readIndexByOrder.set(statement.order, index);
         if (hasWrite) {
           // 写之前的 SELECT（角色未证明）没有返回行时不执行写语句，也不假装成功。
-          pushAbsenceCheck(lines, `rows${index}`);
+          pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null);
         }
       }
     }

@@ -9,8 +9,9 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
+import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
   CLOCK_MODULE,
   ENV_EXAMPLE,
@@ -130,6 +131,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       refusedOperations: refusedOnThisRoute,
       session: architecture.session,
       columnSchema,
+      listMaxElements: architecture.list_limits?.max_elements,
     });
     refused.push(...routeRefused);
     if (!source) continue;
@@ -155,7 +157,45 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
   // ---- 前端（G3）----
   let frontend = { requested_framework: null, generated: false, reason: "架构输入未要求前端。", deviations: [] };
   if (architecture.frontend) {
-    if (!input.has("spec/components.json") || !input.has("spec/behaviors.json")) {
+    if (architecture.frontend.mode === "functional") {
+      // 功能性页面：由已生成的后端操作派生，不依赖视觉组件 Spec 的列绑定（components.json 只用于取列头文案，可缺）。
+      const page = emitFunctionalPage({
+        apiOperations: input.apiOperations,
+        databaseOperations,
+        implementedOperationIds: implemented.map((entry) => entry.operation_id),
+        componentsSpec: input.has("spec/components.json") ? input.readJson("spec/components.json") : null,
+        routePath: architecture.frontend.route_path,
+        requestHeaderOverrides: architecture.frontend.request_headers ?? {},
+        sessionHeader: architecture.session?.user_id?.header ?? null,
+      });
+      if (page.source) {
+        const relative = `project/${pageFilePath(architecture.frontend.route_path)}`;
+        writer.writeFile(relative, page.source, `功能性页面：${architecture.frontend.route_path}`);
+        writer.writeFile("project/src/app/layout.tsx", PAGE_LAYOUT, "Next.js 根布局");
+        frontend = {
+          requested_framework: architecture.frontend.framework,
+          mode: "functional",
+          generated: true,
+          route_path: architecture.frontend.route_path,
+          file: relative,
+          driving_operation: page.driving_operation,
+          data_endpoint: page.data_endpoint,
+          request_headers: page.request_headers,
+          controls: page.controls,
+          reason: null,
+          deviations: page.deviations,
+        };
+      } else {
+        frontend = {
+          requested_framework: architecture.frontend.framework,
+          mode: "functional",
+          generated: false,
+          reason: page.refusal,
+          driving_operation: page.driving_operation,
+          deviations: page.deviations,
+        };
+      }
+    } else if (!input.has("spec/components.json") || !input.has("spec/behaviors.json")) {
       frontend = {
         requested_framework: architecture.frontend.framework,
         generated: false,
@@ -286,6 +326,9 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
             ? "未观察到的错误响应（对象不存在、参数非法、重复提交、权限不足）为 NOT_PROVEN：写前读取（角色未证明）无行时返回 501 且不执行写语句，" +
               "该读取带 deleted = 0，所以已软删的行也按“不存在”处理；"
             : "本操作没有写前读取；未观察到的错误响应（参数非法、重复提交、权限不足）为 NOT_PROVEN：") +
+          (bindings.some((binding) => binding.transform === "comma_list_to_in_list")
+            ? "批量（列表参数）操作：写前读取行数必须等于请求元素数才执行写语句；部分存在时目标行为未观察，不做部分写，返回 501。"
+            : "") +
           "非法输入（缺字段、非标量、时间戳不是 DATETIME 范围内的有限整数、超过列长度的字符串）返回 400 且不执行 SQL。" +
           (uncheckedFields.length > 0
             ? `字段 ${uncheckedFields.join(", ")} 未校验长度（Spec/DDL 取不到列长度），超长由数据库 STRICT 模式拒绝，表现为 500。`
@@ -297,6 +340,23 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
             : ""),
         impact: "写路径不得视为已验收；真实目标库的并发、失败与回滚行为未知。",
         owner_stage: "collector（补采失败路径与并发）/ spec-analyzer",
+        blocking: false,
+      });
+    }
+    const listBindings = bindings.filter((binding) => binding.transform === "comma_list_to_in_list");
+    if (listBindings.length > 0) {
+      const first = listBindings[0];
+      const max = architecture.list_limits?.max_elements ?? DEFAULT_LIST_MAX_ELEMENTS;
+      writer.addGap({
+        id: `G5-list-param-${operation.operation_id}`.slice(0, 120),
+        what: `操作 ${operation.operation_id} 的列表参数 ${[...new Set(listBindings.map((binding) => binding.source_path))].join(", ")}（comma_list_to_in_list）。`,
+        why:
+          `Spec 只观察到一次、长度 ${first.observed_length ?? "未知"} 的列表（${(first.limits ?? []).join(", ")}）；元素类型沿用被绑定列的类型（整数列 → 规范整数）。` +
+          `元素个数上限 ${max} 是生成器的保守取值${architecture.list_limits ? "（架构输入 list_limits.max_elements）" : ""}，不是目标行为。` +
+          "缺参数、空串、空元素、非规范整数、重复元素、超上限都在 SQL 之前返回 400——这些都是生成器的取舍，目标行为未观察（NOT_PROVEN）。" +
+          "写前读取返回的行数必须等于请求元素数才继续写；0 行或部分存在（部分不存在/已删）都返回 501 且不执行写语句，不做部分写。",
+        impact: "与目标在空/重复/超长/部分存在时的行为可能不同；未观察一律不假装一致。",
+        owner_stage: "collector（补采列表参数的边界）/ spec-analyzer",
         blocking: false,
       });
     }
@@ -363,7 +423,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       what: `前端偏差（${deviation.kind}）：${deviation.control_identity ?? deviation.text ?? deviation.component_id}`,
       why: deviation.note,
       impact: deviation.impact ?? "页面在这一处没有还原目标的行为/内容。",
-      owner_stage: deviation.gap_id ? "项目组架构（前端请求配置）/ spec-analyzer（补证 header 来源）" : "collector（补采）/ spec-analyzer（补证据）",
+      owner_stage: deviation.owner_stage ?? (deviation.gap_id ? "项目组架构（前端请求配置）/ spec-analyzer（补证 header 来源）" : "collector（补采）/ spec-analyzer（补证据）"),
       blocking: false,
     });
   }

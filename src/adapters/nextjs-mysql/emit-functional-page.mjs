@@ -1,0 +1,688 @@
+/**
+ * 功能性页面（frontend.mode = "functional"）。
+ *
+ * 目标是**功能交互齐全**，不求页面效果还原：页面由已生成的后端操作（API 契约 + 数据库契约）直接派生，
+ * 不依赖视觉组件 Spec 的列绑定。派生规则全部来自 Spec，不写死表名/字段名/目标：
+ *   - 列表：已生成的、只有 pageNo+pageSize 形状的分页操作；列 = 该操作 response_mappings 的 data.list[].<字段>。
+ *   - 查询：其它已生成分页形状的 query 参数；提交时的参数名集合必须与某个已生成形状**完全一致**，
+ *     否则不发请求（不发出生成路由会 501 的形状）。重置 = 清条件并重新加载无过滤形状。
+ *   - 新增/修改/删除/批量删除：由已生成的 create(POST)/get(GET 单对象)/update(PUT)/delete(DELETE) 操作派生；
+ *     操作没有生成 → 对应控件不渲染，并写缺口。不渲染会失败的假按钮。
+ *   - 请求头：沿用 Spec 观察到的 header 绑定默认值；写操作需要的会话头，页面不能写死用户 id，
+ *     必须由架构 frontend.request_headers 显式给出值（配置值，不是登录用户），没给就不渲染写控件。
+ *   - 反馈：失败只显示 "HTTP <状态>：<响应体原文前 200 字>"，不编造业务文案。
+ * 每个控件带 data-testid/data-action，供验证脚本使用。
+ */
+
+const WRITE_RE = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i;
+
+function jsx(value) {
+  return JSON.stringify(String(value ?? ""));
+}
+
+/** WHERE <column> = :placeholder 里 placeholder 对应的列。 */
+function columnOfPlaceholder(dbOperation, placeholder) {
+  for (const statement of dbOperation?.statements ?? []) {
+    const match = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*:${placeholder}\\b`, "i").exec(statement.parameterized_sql ?? "");
+    if (match) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+function bindingFor(dbOperation, source, path) {
+  return (dbOperation?.parameter_bindings ?? []).find((binding) => binding.source === source && binding.source_path === path) ?? null;
+}
+
+function dataListFields(dbOperation) {
+  const seen = new Set();
+  const fields = [];
+  for (const mapping of dbOperation?.response_mappings ?? []) {
+    const match = /^data\.list\[\]\.([^.[\]]+)$/.exec(mapping.target_json_path);
+    if (!match || seen.has(match[1])) continue;
+    seen.add(match[1]);
+    fields.push({ field: match[1], column: String(mapping.source_alias ?? mapping.source_column).toLowerCase(), transform: mapping.transform });
+  }
+  return fields;
+}
+
+function objectFields(dbOperation) {
+  const fields = [];
+  for (const mapping of dbOperation?.response_mappings ?? []) {
+    const match = /^data\.([^.[\]]+)$/.exec(mapping.target_json_path);
+    if (match) fields.push({ field: match[1], column: String(mapping.source_alias ?? mapping.source_column).toLowerCase(), transform: mapping.transform });
+  }
+  return fields;
+}
+
+/**
+ * 列头文案：Spec 页面分析里“表头那一行”的观察文案，按列序与字段一一对应（字段数或字段数+1，
+ * 后者最后一个是操作列）。对不上就返回 null，调用方用字段名。这是按列序的对应，不是按名字证明的。
+ */
+function observedHeaderTexts(componentsSpec, fieldCount) {
+  let best = null;
+  for (const component of componentsSpec?.components ?? []) {
+    if (!component.is_dom_container || component.repeating_structure?.is_repeating) continue;
+    const labels = (component.labels ?? []).filter((label) => !label.data_binding?.bound && label.data_binding?.reason === "no_matching_field_value" && label.rect);
+    if (labels.length < fieldCount) continue;
+    const minY = Math.min(...labels.map((label) => label.rect.y));
+    const row = labels.filter((label) => Math.abs(label.rect.y - minY) < 4).sort((left, right) => left.rect.x - right.rect.x);
+    if (row.length !== fieldCount && row.length !== fieldCount + 1) continue;
+    if (best === null || row.length > best.length) best = row;
+  }
+  return best ? best.slice(0, fieldCount).map((label) => String(label.text)) : null;
+}
+
+function exampleOf(parameter) {
+  const examples = parameter?.examples ?? (parameter?.example !== undefined ? [parameter.example] : []);
+  return examples.length > 0 ? examples[0] : null;
+}
+
+function isLongText(value) {
+  return typeof value === "string" && (/[<\n]/.test(value) || value.length > 60);
+}
+
+/**
+ * @returns {{ source: string|null, deviations: Array, driving_operation: string|null, refusal: string|null,
+ *            data_endpoint?: string, request_headers?: object, controls?: string[] }}
+ */
+export function emitFunctionalPage({
+  apiOperations,
+  databaseOperations,
+  implementedOperationIds,
+  componentsSpec = null,
+  routePath,
+  requestHeaderOverrides = {},
+  sessionHeader = null,
+}) {
+  const deviations = [];
+  const gap = (id, text, note, impact = "页面在这一处缺少对应功能或说明。", owner_stage = "code-generator / spec-analyzer") =>
+    deviations.push({ kind: "functional", gap_id: id, component_id: null, text, note, impact, owner_stage });
+  const implemented = new Set(implementedOperationIds);
+  const db = new Map(databaseOperations.map((operation) => [operation.operation_id, operation]));
+  const apis = apiOperations.filter((operation) => implemented.has(operation.operation_id));
+  const queryParams = (api) => (api.request?.parameters ?? []).filter((parameter) => parameter.source === "query");
+  const bodyParams = (api) => (api.request?.parameters ?? []).filter((parameter) => parameter.source === "body");
+  const shapeOf = (api) => [...new Set(queryParams(api).map((parameter) => parameter.name))].sort();
+
+  // ---- 1. 列表驱动操作：分页形状，且没有任何过滤参数 ----
+  const listCandidates = apis.filter(
+    (api) =>
+      api.method === "GET" &&
+      queryParams(api).some((parameter) => parameter.behavior === "pagination_page") &&
+      queryParams(api).some((parameter) => parameter.behavior === "pagination_size") &&
+      db.get(api.operation_id)?.response_envelope?.data_path === "data.list",
+  );
+  const pagingNames = (api) => queryParams(api).filter((parameter) => parameter.behavior === "pagination_page" || parameter.behavior === "pagination_size").map((parameter) => parameter.name);
+  const unfiltered = listCandidates.find((api) => shapeOf(api).length === pagingNames(api).length);
+  if (!unfiltered) {
+    return {
+      source: null,
+      deviations,
+      driving_operation: null,
+      refusal: "功能性页面需要一个已生成的无过滤分页列表操作（只有 pageNo+pageSize 形状），但没有找到；不生成页面。",
+    };
+  }
+  const listDb = db.get(unfiltered.operation_id);
+  const pageParam = queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_page").name;
+  const sizeParam = queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_size").name;
+  const pageSize = Number(exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === sizeParam)) ?? 20);
+  const firstPage = Number(unfiltered.request.parameters.find((parameter) => parameter.name === pageParam)?.pagination_base ?? exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === pageParam)) ?? 1);
+  const sameRoute = listCandidates.filter((api) => api.path_template === unfiltered.path_template && api.method === unfiltered.method);
+  const hasTotal = Boolean(listDb?.pagination?.total_source);
+
+  // 驱动列表操作绑定了会话来源：页面不能提供会话用户 → 拒绝（同视觉模式）
+  const sessionBound = (dbOperation) => (dbOperation?.parameter_bindings ?? []).some((binding) => binding.source === "session");
+  if (sessionBound(listDb)) {
+    return {
+      source: null,
+      deviations,
+      driving_operation: unfiltered.operation_id,
+      refusal: `页面取数操作 ${unfiltered.operation_id} 绑定了会话来源（session），页面不能写死会话用户；不生成页面。`,
+    };
+  }
+
+  // ---- 2. 列 ----
+  const fields = dataListFields(listDb);
+  if (fields.length === 0) {
+    return { source: null, deviations, driving_operation: unfiltered.operation_id, refusal: "列表操作的 response_mappings 里没有任何 data.list[].<字段>，无法派生表格列；不生成页面。" };
+  }
+  const headerTexts = observedHeaderTexts(componentsSpec, fields.length);
+  gap(
+    headerTexts ? "G3-functional-header-text-by-order" : "G3-functional-header-text-by-field-name",
+    "列头文案",
+    headerTexts
+      ? "列头取 Spec 页面分析里表头那一行的观察文案，按列序与响应字段一一对应（不是按名字证明的对应）；对不上时应以字段名为准。"
+      : "Spec 页面分析里没有能与字段数对上的表头行，列头直接用响应字段名。",
+    "列头文案可能与字段不完全对应（仅按列序）。",
+  );
+  const columns = fields.map((entry, index) => ({
+    field: entry.field,
+    label: headerTexts ? headerTexts[index] : entry.field,
+    kind: entry.transform === "mysql_datetime_to_epoch_ms" ? "datetime" : "text",
+  }));
+
+  // ---- 3. 主键：get 操作的 query 参数所绑定的列，对应到列表里的字段 ----
+  const getApi = apis.find((api) => api.method === "GET" && db.get(api.operation_id)?.response_envelope?.payload_kind === "object" && (db.get(api.operation_id)?.response_envelope?.data_path ?? null) === null && queryParams(api).length === 1);
+  const getDb = getApi ? db.get(getApi.operation_id) : null;
+  const pkParamOf = (api, dbOperation) => {
+    const parameter = queryParams(api)[0];
+    const binding = parameter ? bindingFor(dbOperation, "query", parameter.name) : null;
+    return { param: parameter?.name ?? null, column: binding ? columnOfPlaceholder(dbOperation, binding.placeholder) : null };
+  };
+  const getPk = getApi ? pkParamOf(getApi, getDb) : { param: null, column: null };
+  const pkListField = getPk.column ? fields.find((entry) => entry.column === getPk.column)?.field ?? null : null;
+
+  // ---- 4. 请求头 ----
+  const requestHeaders = {};
+  const usedDbOperations = [listDb, getDb].filter(Boolean);
+  const writeApis = {
+    create: apis.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null,
+    update: apis.find((api) => /^(PUT|PATCH)$/.test(api.method) && bodyParams(api).length > 0) ?? null,
+    remove: null,
+    batch: null,
+  };
+  const deletes = apis.filter((api) => api.method === "DELETE" && queryParams(api).length === 1);
+  for (const api of deletes) {
+    // 批量删除 = 该操作有 Spec 的列表绑定（kind list，如 comma_list_to_in_list）；参数名取列表绑定的 source_path。
+    const listBinding = (db.get(api.operation_id)?.parameter_bindings ?? []).find((binding) => binding.source === "query" && binding.kind === "list");
+    if (listBinding) writeApis.batch ??= { api, param: listBinding.source_path, separator: listBinding.separator ?? "," };
+    else writeApis.remove ??= api;
+  }
+  const allDbForHeaders = [...usedDbOperations, ...[writeApis.create, writeApis.update, writeApis.remove, writeApis.batch?.api].filter(Boolean).map((api) => db.get(api.operation_id))].filter(Boolean);
+  for (const dbOperation of allDbForHeaders) {
+    for (const binding of (dbOperation.parameter_bindings ?? []).filter((entry) => entry.source === "header")) {
+      const name = String(binding.source_path).toLowerCase();
+      if (requestHeaders[name] !== undefined) continue;
+      const value = requestHeaderOverrides[name] !== undefined ? requestHeaderOverrides[name] : binding.value;
+      if (value === null || value === undefined || String(value) === "") {
+        return { source: null, deviations, driving_operation: unfiltered.operation_id, refusal: `页面操作 ${dbOperation.operation_id} 需要请求头 ${name}，Spec 没有观察值，架构输入 frontend.request_headers 也没有提供；不生成页面。` };
+      }
+      requestHeaders[name] = String(value);
+    }
+  }
+  for (const [name, value] of Object.entries(requestHeaders)) {
+    gap(
+      `G3-functional-header-default-${name}`,
+      name,
+      `页面请求携带${requestHeaderOverrides[name] !== undefined ? "架构输入 frontend.request_headers 提供的" : "采集时观察到的"} ${name} 值；Spec 无法区分它是请求头、会话派生还是常量；换环境需改架构输入并重新生成。`,
+      `页面请求的 ${name} 是写进前端代码的默认值，不是登录态；值不对时后端按头守卫返回 400。`,
+      "项目组架构（前端请求配置）/ spec-analyzer（补证 header 来源）",
+    );
+    void value;
+  }
+
+  // 会话头：写操作需要；页面只携带架构显式给出的配置值
+  const sessionName = sessionHeader ? String(sessionHeader).toLowerCase() : null;
+  const sessionValue = sessionName ? requestHeaderOverrides[sessionName] : undefined;
+  const writeNeedsSession = (api) => sessionBound(db.get(api.operation_id));
+  const canWrite = (api) => !writeNeedsSession(api) || (sessionName && sessionValue !== undefined && sessionValue !== "");
+  let sessionGapNeeded = false;
+
+  // ---- 5. 查询形状与过滤项 ----
+  const filterDefs = [];
+  const shapes = [];
+  for (const api of sameRoute) {
+    const names = shapeOf(api);
+    const paging = new Set(pagingNames(api));
+    const extra = names.filter((name) => !paging.has(name));
+    shapes.push(extra);
+    if (extra.length !== 1) continue;
+    const parameter = queryParams(api).find((entry) => entry.name === extra[0]);
+    const dbOperation = db.get(api.operation_id);
+    const count = (dbOperation?.parameter_bindings ?? []).filter((binding) => binding.source === "query" && binding.source_path === extra[0] && binding.statement_order === (dbOperation.parameter_bindings.find((entry) => entry.source === "query" && entry.source_path === extra[0])?.statement_order)).length || 1;
+    const examples = [...new Set((parameter.examples ?? []).map((value) => String(value)))];
+    let kind = "text";
+    if (count > 1) kind = "multi";
+    else if (parameter.type === "number" && examples.length >= 2) kind = "select";
+    else if (parameter.type === "number") kind = "number";
+    filterDefs.push({ name: extra[0], kind, count, options: kind === "select" ? examples : [] });
+  }
+  for (const extra of shapes.filter((entry) => entry.length > 1)) {
+    gap(`G3-functional-filter-skipped-${extra.join("-")}`, extra.join(","), `已生成的列表形状带有多个过滤参数（${extra.join(", ")}）；页面不为它渲染查询项（查询项一次只对应一个单参数形状）。`, "该组合查询在页面上不可用。");
+  }
+  gap(
+    "G3-functional-filter-single-shape",
+    "查询组合",
+    "已生成的过滤形状都是单参数形状；同时填写多个查询条件时页面不发请求并提示（不发出生成路由会拒绝的形状）。翻页沿用当前已应用的形状。",
+    "不支持组合查询；与原系统是否支持组合查询无关（Spec 只观察到单参数形状）。",
+  );
+
+  // ---- 6. 表单字段（create/update） ----
+  const formFields = (api) => {
+    const dbOperation = db.get(api.operation_id);
+    return bodyParams(api).map((parameter) => {
+      const binding = bindingFor(dbOperation, "body", parameter.name);
+      const example = exampleOf(parameter);
+      let kind = "text";
+      if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
+      else if (parameter.type === "number") kind = "number";
+      else if (isLongText(example)) kind = "textarea";
+      return { name: parameter.name, label: parameter.name, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number" };
+    });
+  };
+  const create = writeApis.create && canWrite(writeApis.create) ? { api: writeApis.create, fields: formFields(writeApis.create) } : null;
+  const getFieldNames = new Set(objectFields(getDb).map((entry) => entry.field));
+  const updateReady = writeApis.update && canWrite(writeApis.update) && getApi && getPk.param && pkListField;
+  const update = updateReady ? { api: writeApis.update, fields: formFields(writeApis.update) } : null;
+  const updateIdField = update ? update.fields.find((field) => {
+    const binding = bindingFor(db.get(update.api.operation_id), "body", field.name);
+    return binding && columnOfPlaceholder(db.get(update.api.operation_id), binding.placeholder) === getPk.column;
+  })?.name ?? null : null;
+  const updateFinal = update && updateIdField ? { ...update, idField: updateIdField, fields: update.fields.filter((field) => field.name !== updateIdField) } : null;
+  const removeOk = writeApis.remove && canWrite(writeApis.remove) && getPk.column && pkListField &&
+    columnOfPlaceholder(db.get(writeApis.remove.operation_id), bindingFor(db.get(writeApis.remove.operation_id), "query", queryParams(writeApis.remove)[0].name)?.placeholder ?? "") === getPk.column;
+  const remove = removeOk ? { api: writeApis.remove, param: queryParams(writeApis.remove)[0].name } : null;
+  const batchOk = writeApis.batch && canWrite(writeApis.batch.api) && pkListField;
+  const batch = batchOk ? { api: writeApis.batch.api, param: writeApis.batch.param, separator: writeApis.batch.separator } : null;
+
+  for (const [key, api] of [["create", writeApis.create], ["update", writeApis.update], ["delete", writeApis.remove], ["batch-delete", writeApis.batch?.api]]) {
+    if (api && !canWrite(api)) sessionGapNeeded = true;
+  }
+  if (sessionGapNeeded) {
+    gap(
+      "G3-functional-write-controls-no-session",
+      "写操作控件",
+      `写操作需要会话头${sessionName ? ` ${sessionName}` : "，但架构未声明会话来源（session.user_id）"}；页面不能写死用户 id，也没有在架构输入 frontend.request_headers 里给出该头的值，因此需要会话的写控件（新增/修改/删除/批量删除）不渲染。`,
+      "页面只读。",
+      "项目组架构（前端请求配置）",
+    );
+  }
+  if (!writeApis.create) gap("G3-functional-create-missing", "新增", "没有已生成的 create 操作（POST + insert_generated_key），新增控件不渲染。");
+  if (writeApis.create && create === null && !sessionGapNeeded) gap("G3-functional-create-missing", "新增", "create 操作无法派生表单，新增控件不渲染。");
+  if (!writeApis.update) gap("G3-functional-update-missing", "修改", "没有已生成的 update 操作，修改控件不渲染。");
+  else if (!updateFinal && canWrite(writeApis.update)) gap("G3-functional-update-missing", "修改", "修改需要已生成的按主键读取操作（get）和能对应到主键的 update body 字段，条件不满足，修改控件不渲染。");
+  if (!getApi) gap("G3-functional-get-missing", "按主键读取", "没有已生成的单对象读取操作，修改前不能取回当前值，修改控件不渲染。");
+  if (!writeApis.remove) gap("G3-functional-delete-missing", "删除", "没有已生成的单条 delete 操作，删除控件不渲染。");
+  else if (!remove && canWrite(writeApis.remove)) gap("G3-functional-delete-missing", "删除", "delete 操作的 id 参数无法对应到列表主键，删除控件不渲染。");
+  if (!writeApis.batch) {
+    gap("G3-functional-batch-delete-missing", "批量删除", "没有已生成的批量删除操作（delete-list），行首复选框和批量删除按钮不渲染。", "页面没有批量删除功能。", "spec-analyzer（批量删除操作 Spec）/ code-generator");
+  }
+  if (writeApis.batch && !batch && canWrite(writeApis.batch.api)) {
+    gap("G3-functional-batch-delete-missing", "批量删除", "批量删除操作的主键无法对应到列表字段，行首复选框和批量删除按钮不渲染。", "页面没有批量删除功能。");
+  }
+  const anyWrite = Boolean(create || updateFinal || remove || batch);
+  if (anyWrite && sessionName && sessionValue !== undefined) {
+    gap(
+      "G3-functional-session-config",
+      sessionName,
+      `写操作携带的会话头 ${sessionName} 是架构输入 frontend.request_headers 里的配置值，不是登录用户；页面没有登录或认证。`,
+      "写入 creator/updater 的是配置值。",
+      "项目组架构（认证方案）",
+    );
+  }
+  gap(
+    "G3-functional-failure-feedback",
+    "失败反馈",
+    "失败只显示 “HTTP <状态>：<响应体原文前 200 字>”。Spec 没有观察失败路径的业务文案（NOT_PROVEN），不编造。",
+    "失败提示是技术文本。",
+    "collector（补采失败路径）/ spec-analyzer",
+  );
+
+  const config = {
+    routePath,
+    headers: requestHeaders,
+    sessionHeader: anyWrite && sessionName ? { name: sessionName, value: sessionValue } : null,
+    list: { path: unfiltered.path_template, pageParam, sizeParam, pageSize, firstPage, hasTotal },
+    columns,
+    pkField: pkListField,
+    shapes: shapes.map((entry) => [...entry].sort()),
+    filters: filterDefs,
+    get: getApi && getPk.param ? { path: getApi.path_template, param: getPk.param, fields: [...getFieldNames] } : null,
+    create: create && { path: create.api.path_template, fields: create.fields },
+    update: updateFinal && { path: updateFinal.api.path_template, method: updateFinal.api.method, idField: updateFinal.idField, fields: updateFinal.fields },
+    remove: remove && { path: remove.api.path_template, param: remove.param },
+    batch: batch && { path: batch.api.path_template, param: batch.param, separator: batch.separator },
+  };
+  const controls = ["search", "reset", "page-prev", "page-next", "page-input"];
+  if (config.create) controls.push("create", "create-submit");
+  if (config.update) controls.push("edit", "edit-submit");
+  if (config.remove) controls.push("delete");
+  if (config.batch) controls.push("batch-delete");
+
+  return {
+    source: renderSource(config),
+    deviations,
+    driving_operation: unfiltered.operation_id,
+    data_endpoint: `${unfiltered.path_template}?${pageParam}=${firstPage}&${sizeParam}=${pageSize}`,
+    request_headers: requestHeaders,
+    controls,
+    config,
+    refusal: null,
+  };
+}
+
+function renderSource(config) {
+  const j = (value) => JSON.stringify(value);
+  const hasEdit = Boolean(config.update);
+  const hasCreate = Boolean(config.create);
+  const hasForm = hasCreate || hasEdit;
+  const hasDelete = Boolean(config.remove);
+  const hasBatch = Boolean(config.batch);
+  const hasWrite = hasForm || hasDelete || hasBatch;
+  return `"use client";
+// GENERATED from this run's Spec package by @baseline/code-generator（frontend.mode = functional）。
+// 功能性页面：由已生成的后端操作派生，不求页面效果还原。不要手改 —— 需要修改请改 Spec/架构输入并重新生成。
+import { useCallback, useEffect, useState } from "react";
+
+type Row = Record<string, unknown>;
+type Field = { name: string; label: string; kind: string; sendAs: string };
+type Filter = { name: string; kind: string; count: number; options: string[] };
+type Config = {
+  list: { path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean };
+  columns: { field: string; label: string; kind: string }[];
+  pkField: string | null;
+  shapes: string[][];
+  filters: Filter[];
+  get: { path: string; param: string; fields: string[] } | null;
+  create: { path: string; fields: Field[] } | null;
+  update: { path: string; method: string; idField: string; fields: Field[] } | null;
+  remove: { path: string; param: string } | null;
+  batch: { path: string; param: string; separator: string } | null;
+};
+
+const CONFIG: Config = ${j({
+    list: config.list,
+    columns: config.columns,
+    pkField: config.pkField,
+    shapes: config.shapes,
+    filters: config.filters,
+    get: config.get,
+    create: config.create,
+    update: config.update,
+    remove: config.remove,
+    batch: config.batch,
+  })};
+// 请求头：Spec 观察到的 header 绑定默认值（不是登录态）；写操作的会话头是架构输入里的配置值（不是登录用户）。
+const HEADERS: Record<string, string> = ${j(config.headers)};
+${config.sessionHeader ? `const SESSION_HEADERS: Record<string, string> = ${j({ [config.sessionHeader.name]: config.sessionHeader.value })};` : "const SESSION_HEADERS: Record<string, string> = {};"}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+/** epoch 毫秒 → 本地时间字符串 */
+function formatMs(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  const date = new Date(Number(value));
+  if (Number.isNaN(date.getTime())) return String(value);
+  return \`\${date.getFullYear()}-\${pad(date.getMonth() + 1)}-\${pad(date.getDate())} \${pad(date.getHours())}:\${pad(date.getMinutes())}:\${pad(date.getSeconds())}\`;
+}
+function toLocalInput(value: unknown): string {
+  const text = formatMs(value);
+  return text === "" ? "" : text.replace(" ", "T");
+}
+
+async function describeFailure(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  return \`HTTP \${response.status}：\${text.slice(0, 200)}\`;
+}
+
+export default function Page() {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [page, setPage] = useState<number>(CONFIG.list.firstPage);
+  const [draft, setDraft] = useState<Record<string, string[]>>({});
+  const [applied, setApplied] = useState<Record<string, string[]>>({});
+  const [message, setMessage] = useState<string | null>(null);
+${hasForm ? `  const [form, setForm] = useState<{ mode: "create" | "edit"; id?: unknown; values: Record<string, string> } | null>(null);` : ""}
+${hasBatch ? `  const [selected, setSelected] = useState<string[]>([]);` : ""}
+
+  const load = useCallback(async (targetPage: number, filters: Record<string, string[]>) => {
+    const params = new URLSearchParams();
+    params.set(CONFIG.list.pageParam, String(targetPage));
+    params.set(CONFIG.list.sizeParam, String(CONFIG.list.pageSize));
+    for (const [name, values] of Object.entries(filters)) for (const value of values) params.append(name, value);
+    try {
+      const response = await fetch(\`\${CONFIG.list.path}?\${params.toString()}\`, { headers: { accept: "application/json", ...HEADERS } });
+      if (!response.ok) {
+        setMessage(await describeFailure(response));
+        setRows([]);
+        return;
+      }
+      const body = (await response.json()) as { data?: { list?: Row[]; total?: number } };
+      setRows(body.data?.list ?? []);
+      setTotal(typeof body.data?.total === "number" ? body.data.total : null);
+      setMessage(null);
+    } catch (caught) {
+      setMessage(String(caught instanceof Error ? caught.message : caught));
+      setRows([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(page, applied);
+  }, [load, page, applied]);
+
+  const reload = () => load(page, applied);
+
+  /** 查询：参数名集合必须与某个已生成形状完全一致，否则不发请求。 */
+  function search() {
+    const filled: Record<string, string[]> = {};
+    for (const filter of CONFIG.filters) {
+      const values = (draft[filter.name] ?? []).map((value) => value.trim());
+      if (values.every((value) => value === "")) continue;
+      if (values.length !== filter.count || values.some((value) => value === "")) {
+        setMessage(\`查询项 \${filter.name} 需要填写 \${filter.count} 个值\`);
+        return;
+      }
+      filled[filter.name] = values;
+    }
+    const key = Object.keys(filled).sort().join(",");
+    if (!CONFIG.shapes.some((shape) => shape.join(",") === key)) {
+      setMessage(\`没有与查询条件（\${key === "" ? "空" : key}）对应的已生成请求形状，未发送请求\`);
+      return;
+    }
+    setMessage(null);
+    setPage(CONFIG.list.firstPage);
+    setApplied(filled);
+  }
+
+  function reset() {
+    setDraft({});
+    setApplied({});
+    setMessage(null);
+    setPage(CONFIG.list.firstPage);
+  }
+
+  const lastPage = total === null ? null : Math.max(CONFIG.list.firstPage, CONFIG.list.firstPage + Math.ceil(total / CONFIG.list.pageSize) - 1);
+${hasWrite ? `
+  async function write(method: string, url: string, body?: unknown): Promise<boolean> {
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...HEADERS, ...SESSION_HEADERS },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (!response.ok) {
+        setMessage(await describeFailure(response));
+        return false;
+      }
+      setMessage(null);
+      return true;
+    } catch (caught) {
+      setMessage(String(caught instanceof Error ? caught.message : caught));
+      return false;
+    }
+  }
+` : ""}
+${hasForm ? `
+  function buildBody(fields: { name: string; kind: string; sendAs: string }[], values: Record<string, string>): Record<string, unknown> | null {
+    const body: Record<string, unknown> = {};
+    for (const field of fields) {
+      const raw = values[field.name] ?? "";
+      if (raw.trim() === "") {
+        setMessage(\`字段 \${field.name} 不能为空\`);
+        return null;
+      }
+      if (field.kind === "datetime") {
+        const ms = new Date(raw).getTime();
+        if (Number.isNaN(ms)) {
+          setMessage(\`字段 \${field.name} 不是有效的日期时间\`);
+          return null;
+        }
+        body[field.name] = field.sendAs === "string" ? String(ms) : ms;
+      } else if (field.kind === "number") {
+        const value = Number(raw);
+        if (!Number.isFinite(value)) {
+          setMessage(\`字段 \${field.name} 不是有效数字\`);
+          return null;
+        }
+        body[field.name] = value;
+      } else {
+        body[field.name] = raw;
+      }
+    }
+    return body;
+  }
+` : ""}
+${hasCreate ? `
+  async function submitCreate() {
+    if (form === null || !CONFIG.create) return;
+    const body = buildBody(CONFIG.create.fields, form.values);
+    if (body === null) return;
+    if (await write("POST", CONFIG.create.path, body)) {
+      setForm(null);
+      await reload();
+    }
+  }
+` : ""}
+${hasEdit ? `
+  async function startEdit(row: Row) {
+    if (!CONFIG.get || !CONFIG.update || !CONFIG.pkField) return;
+    const id = row[CONFIG.pkField];
+    try {
+      const response = await fetch(\`\${CONFIG.get.path}?\${CONFIG.get.param}=\${encodeURIComponent(String(id))}\`, { headers: { accept: "application/json", ...HEADERS } });
+      if (!response.ok) {
+        setMessage(await describeFailure(response));
+        return;
+      }
+      const body = (await response.json()) as { data?: Row };
+      const values: Record<string, string> = {};
+      for (const field of CONFIG.update.fields) {
+        const value = body.data?.[field.name];
+        values[field.name] = field.kind === "datetime" ? toLocalInput(value) : value === null || value === undefined ? "" : String(value);
+      }
+      setMessage(null);
+      setForm({ mode: "edit", id, values });
+    } catch (caught) {
+      setMessage(String(caught instanceof Error ? caught.message : caught));
+    }
+  }
+
+  async function submitEdit() {
+    if (form === null || !CONFIG.update) return;
+    const body = buildBody(CONFIG.update.fields, form.values);
+    if (body === null) return;
+    body[CONFIG.update.idField] = form.id;
+    if (await write(CONFIG.update.method, CONFIG.update.path, body)) {
+      setForm(null);
+      await reload();
+    }
+  }
+` : ""}
+${hasDelete ? `
+  async function removeRow(row: Row) {
+    if (!CONFIG.remove || !CONFIG.pkField) return;
+    if (!window.confirm("确认删除？")) return;
+    if (await write("DELETE", \`\${CONFIG.remove.path}?\${CONFIG.remove.param}=\${encodeURIComponent(String(row[CONFIG.pkField]))}\`)) await reload();
+  }
+` : ""}
+${hasBatch ? `
+  async function removeSelected() {
+    if (!CONFIG.batch || selected.length === 0) return;
+    if (!window.confirm("确认批量删除？")) return;
+    if (await write("DELETE", \`\${CONFIG.batch.path}?\${CONFIG.batch.param}=\${selected.map(encodeURIComponent).join(CONFIG.batch.separator)}\`)) {
+      setSelected([]);
+      await reload();
+    }
+  }
+` : ""}
+  return (
+    <main data-generated-page=${j(config.routePath)} data-mode="functional">
+      <form data-testid="query-form" onSubmit={(event) => { event.preventDefault(); search(); }}>
+        {CONFIG.filters.map((filter) => (
+          <label key={filter.name} style={{ marginRight: 8 }}>
+            {filter.name}
+            {filter.kind === "select" ? (
+              <select data-filter={filter.name} value={draft[filter.name]?.[0] ?? ""} onChange={(event) => setDraft({ ...draft, [filter.name]: [event.target.value] })}>
+                <option value="" />
+                {filter.options.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+            ) : (
+              Array.from({ length: filter.count }, (_, index) => (
+                <input
+                  key={index}
+                  data-filter={filter.name}
+                  data-filter-index={index}
+                  type={filter.kind === "number" ? "number" : "text"}
+                  placeholder={filter.kind === "multi" ? "YYYY-MM-DD HH:mm:ss" : ""}
+                  value={draft[filter.name]?.[index] ?? ""}
+                  onChange={(event) => {
+                    const next = [...(draft[filter.name] ?? Array.from({ length: filter.count }, () => ""))];
+                    next[index] = event.target.value;
+                    setDraft({ ...draft, [filter.name]: next });
+                  }}
+                />
+              ))
+            )}
+          </label>
+        ))}
+        <button type="submit" data-testid="search" data-action="search">查询</button>
+        <button type="button" data-testid="reset" data-action="reset" onClick={reset}>重置</button>
+${hasCreate ? `        <button type="button" data-testid="create" data-action="create" onClick={() => setForm({ mode: "create", values: {} })}>新增</button>` : ""}
+${hasBatch ? `        <button type="button" data-testid="batch-delete" data-action="batch-delete" onClick={() => void removeSelected()} disabled={selected.length === 0}>批量删除</button>` : ""}
+      </form>
+      {message === null ? null : <div data-testid="message" data-error="">{message}</div>}
+${hasForm ? `      {form === null ? null : (
+        <form data-testid={form.mode === "create" ? "create-form" : "edit-form"} onSubmit={(event) => { event.preventDefault(); void (form.mode === "create" ? ${hasCreate ? "submitCreate()" : "Promise.resolve()"} : ${hasEdit ? "submitEdit()" : "Promise.resolve()"}); }}>
+          {(form.mode === "create" ? ${hasCreate ? "CONFIG.create!.fields" : "[]"} : ${hasEdit ? "CONFIG.update!.fields" : "[]"}).map((field) => (
+            <label key={field.name} style={{ display: "block" }}>
+              {field.label}
+              {field.kind === "textarea" ? (
+                <textarea data-field-input={field.name} value={form.values[field.name] ?? ""} onChange={(event) => setForm({ ...form, values: { ...form.values, [field.name]: event.target.value } })} />
+              ) : (
+                <input
+                  data-field-input={field.name}
+                  type={field.kind === "datetime" ? "datetime-local" : field.kind === "number" ? "number" : "text"}
+                  step={field.kind === "datetime" ? 1 : undefined}
+                  value={form.values[field.name] ?? ""}
+                  onChange={(event) => setForm({ ...form, values: { ...form.values, [field.name]: event.target.value } })}
+                />
+              )}
+            </label>
+          ))}
+          <button type="submit" data-testid={form.mode === "create" ? "create-submit" : "edit-submit"} data-action={form.mode === "create" ? "create-submit" : "edit-submit"}>提交</button>
+          <button type="button" data-action="form-cancel" onClick={() => setForm(null)}>取消</button>
+        </form>
+      )}` : ""}
+      <table data-testid="table">
+        <thead>
+          <tr>
+${hasBatch ? `            <th />` : ""}
+            {CONFIG.columns.map((column) => <th key={column.field} data-column={column.field}>{column.label}</th>)}
+${hasEdit || hasDelete ? `            <th data-column="__actions" />` : ""}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, rowIndex) => (
+            <tr key={rowIndex} data-row="" data-pk={CONFIG.pkField ? String(row[CONFIG.pkField] ?? "") : undefined}>
+${hasBatch ? `              <td><input type="checkbox" data-testid="row-select" data-action="select-row" checked={selected.includes(String(row[CONFIG.pkField!]))} onChange={(event) => setSelected(event.target.checked ? [...selected, String(row[CONFIG.pkField!])] : selected.filter((id) => id !== String(row[CONFIG.pkField!])))} /></td>` : ""}
+              {CONFIG.columns.map((column) => (
+                <td key={column.field} data-field={column.field}>{column.kind === "datetime" ? formatMs(row[column.field]) : String(row[column.field] ?? "")}</td>
+              ))}
+${hasEdit || hasDelete ? `              <td>
+${hasEdit ? `                <button type="button" data-testid="edit" data-action="edit" onClick={() => void startEdit(row)}>修改</button>` : ""}
+${hasDelete ? `                <button type="button" data-testid="delete" data-action="delete" onClick={() => void removeRow(row)}>删除</button>` : ""}
+              </td>` : ""}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div data-testid="pager">
+        <button type="button" data-testid="page-prev" data-action="page-prev" disabled={page <= CONFIG.list.firstPage} onClick={() => setPage(page - 1)}>上一页</button>
+        <input data-testid="page-input" type="number" min={CONFIG.list.firstPage} value={page} onChange={(event) => { const next = Number(event.target.value); if (Number.isInteger(next) && next >= CONFIG.list.firstPage) setPage(next); }} />
+        <button type="button" data-testid="page-next" data-action="page-next" disabled={lastPage !== null ? page >= lastPage : rows.length < CONFIG.list.pageSize} onClick={() => setPage(page + 1)}>下一页</button>
+        <span data-testid="total">{total === null ? "" : \`共 \${total} 条\`}</span>
+      </div>
+    </main>
+  );
+}
+`;
+}
