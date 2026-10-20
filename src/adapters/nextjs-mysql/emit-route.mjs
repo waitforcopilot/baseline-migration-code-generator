@@ -189,13 +189,70 @@ function lastInsertIdRefusals(operation, binding) {
   return reasons;
 }
 
+/** 递归收集对象里所有键名含 statement_order（如 root_statement_order、from_statement_order）的整数值。 */
+function referencedStatementOrders(value, skipOwnKey = false, out = new Set()) {
+  if (Array.isArray(value)) {
+    for (const entry of value) referencedStatementOrders(entry, skipOwnKey, out);
+  } else if (value && typeof value === "object") {
+    for (const [key, entry] of Object.entries(value)) {
+      if (/statement_order/i.test(key) && !(skipOwnKey && key === "statement_order")) {
+        if (Number.isInteger(entry)) out.add(entry);
+      } else {
+        referencedStatementOrders(entry, skipOwnKey, out);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 写操作里可省略执行的"服务端内部读"：角色为 read_after_write 的 SELECT，
+ * 且同时满足（任何一条判定不了都不省略，保持原有拒绝）：
+ *   (a) result_assembly（根语句、relations 等）不引用它；
+ *   (b) response_mappings / response_derived_mappings / pagination 不引用它；
+ *   (c) parameter_bindings 里没有任何绑定把它当来源（from_statement_order 等；绑定自身所在语句的 statement_order 不算）。
+ * 返回 Map<order, 说明文字>。
+ */
+export function skippableInternalReads(operation) {
+  const result = new Map();
+  const statements = operation.statements ?? [];
+  const isWriteSql = (statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? "");
+  if (!statements.some(isWriteSql)) return result;
+  const assemblyRefs = referencedStatementOrders(operation.result_assembly ?? {});
+  const responseRefs = referencedStatementOrders([operation.response_mappings ?? [], operation.response_derived_mappings ?? [], operation.pagination ?? {}]);
+  const bindingRefs = referencedStatementOrders(operation.parameter_bindings ?? [], true);
+  for (const statement of statements) {
+    if (statement.role !== "read_after_write" || isWriteSql(statement)) continue;
+    if (!Number.isInteger(statement.order)) continue;
+    if (assemblyRefs.has(statement.order) || responseRefs.has(statement.order) || bindingRefs.has(statement.order)) continue;
+    result.set(statement.order, `读语句 #${statement.order}（read_after_write）的结果不进响应（result_assembly 与响应映射未引用）、也不是后续写语句的绑定来源`);
+  }
+  return result;
+}
+
+/** 去掉可省略的内部读语句及其自身绑定后的操作视图；没有可省略项时原样返回。 */
+export function withoutInternalReads(operation) {
+  const skipped = skippableInternalReads(operation);
+  if (skipped.size === 0) return { operation, skipped };
+  return {
+    operation: {
+      ...operation,
+      statements: (operation.statements ?? []).filter((statement) => !skipped.has(statement.order)),
+      parameter_bindings: (operation.parameter_bindings ?? []).filter((binding) => !skipped.has(binding.statement_order)),
+    },
+    skipped,
+  };
+}
+
 /**
  * 检查一个操作是否可以生成。返回拒绝理由列表；空数组表示可生成。
  * @param {object} operation database-operations 里的操作
  * @param {object} [api] 对应的 api-operations 条目（用于二进制响应判断）
  * @param {{ sessionUserHeader?: string | null }} [context] 架构输入声明的会话来源（没有声明就是 null）
  */
-export function refusalReasons(operation, api = null, context = {}) {
+export function refusalReasons(rawOperation, api = null, context = {}) {
+  // 可证明无关的内部读（read_after_write）先剔除；其余形态照旧判定。
+  const { operation } = withoutInternalReads(rawOperation);
   const reasons = [];
   const binary = api?.response?.binary ?? null;
   if (binary && binary.cell_contract?.evidence_level !== "OBSERVED") {
@@ -749,17 +806,21 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
   const sessionUserHeader = session?.user_id?.source === "request_header" ? session.user_id.header : null;
   const uses = { clock: false, naive: false, epoch: false, list: false, nested: false };
 
-  for (const operation of operations) {
-    const reasons = refusalReasons(operation, apiById.get(operation.operation_id), { sessionUserHeader, columnSchema });
+  for (const rawOperation of operations) {
+    const reasons = refusalReasons(rawOperation, apiById.get(rawOperation.operation_id), { sessionUserHeader, columnSchema });
     if (reasons.length > 0) {
-      refused.push({ operation_id: operation.operation_id, reasons });
+      refused.push({ operation_id: rawOperation.operation_id, reasons });
       continue;
     }
+    const { operation, skipped: skippedReads } = withoutInternalReads(rawOperation);
     const api = apiById.get(operation.operation_id);
     const routeLabel = `${method} ${api?.path_template ?? ""} (${operation.operation_id})`;
     const ctx = makeRenderContext(operation, { sessionUserHeader });
     const statements = operation.statements ?? [];
     const lines = [];
+    for (const [order, why] of skippedReads) {
+      lines.push(`    // 跳过 statement_order ${order}：${why}。生成器不执行该读语句；其在目标系统中的读副作用 NOT_PROVEN。`);
+    }
 
     const pageBinding = (operation.parameter_bindings ?? []).find((binding) => binding.transform === "page_offset");
     const sizeBinding = (operation.parameter_bindings ?? []).find((binding) => /^(pageSize|limit)$/i.test(binding.source_path));

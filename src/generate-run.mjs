@@ -9,7 +9,7 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
 import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
@@ -148,7 +148,8 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
           api_operation: `spec/api-operations.json#${operation.operation_id}`,
           database_operation: `spec/database-operations.json#${operation.operation_id}`,
         },
-        statements: operation.statements.map((statement) => statement.parameterized_sql),
+        // 只列实际生成的语句；被省略的内部读不在其中（见 G5-write-route 缺口）。
+        statements: withoutInternalReads(operation).operation.statements.map((statement) => statement.parameterized_sql),
         tables: operation.allowed_tables,
       });
     }
@@ -293,8 +294,9 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       blocking: false,
     });
   }
-  for (const operation of databaseOperations) {
-    if (!implementedIds.has(operation.operation_id)) continue;
+  for (const rawOperation of databaseOperations) {
+    if (!implementedIds.has(rawOperation.operation_id)) continue;
+    const { operation, skipped: skippedReads } = withoutInternalReads(rawOperation);
     const bindings = operation.parameter_bindings ?? [];
     const statements = operation.statements ?? [];
     const sessionBindings = bindings.filter((binding) => binding.source === "session");
@@ -332,6 +334,9 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
             : "") +
           (bindings.some((binding) => binding.transform === "comma_list_to_in_list")
             ? "批量（列表参数）操作：写前读取行数必须等于请求元素数才执行写语句；部分存在时目标行为未观察，不做部分写，返回 501。"
+            : "") +
+          (skippedReads.size > 0
+            ? `内部读 ${[...skippedReads.keys()].map((order) => `read_after_write #${order}`).join("、")} 未执行——其结果不影响响应与后续写入（result_assembly、响应映射、后续绑定均未引用），未采集到的读副作用 NOT_PROVEN；`
             : "") +
           "非法输入（缺字段、非标量、时间戳不是 DATETIME 范围内的有限整数、超过列长度的字符串）返回 400 且不执行 SQL。" +
           (uncheckedFields.length > 0

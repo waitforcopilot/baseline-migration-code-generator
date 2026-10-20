@@ -500,3 +500,14 @@ $ npm test
 - 验证：`npm test` 112 tests / 111 pass / 0 fail / 1 skip（新增 `tests/multi-insert.test.mjs` 7 项）；变异：去掉“from 须早于使用方”校验、把 insertId 换成固定值，各使 1 个测试失败，已恢复。
 - 真实验证（demo03 Run-116 Spec 包重新生成到 `_codegen-trial/out-demo03-116-pk`，本机 MySQL 8.4 临时库 `d03pk`，种子 26 行学生）：POST create（采集请求体，`x-session-user-id: 9001`、`tenant-id: 1`）-> `{"code":0,"msg":"","data":122}`，学生新增 1 行（id=122），课程 1 行与班级 1 行的 `student_id` 均为 122，其余字段与采集一致（creator/updater=9001，tenant_id=1，create/update_time 为服务器时间）。缺课程数组 -> 400 且库不变（27 行学生）。服务与 mysqld 已按 pid 停止，`d03pk` 保留在 `_localdb` 数据目录（临时库）。
 - 局限：课程/班级表的 DDL 由 database-schema 手写（`ddl03.sql` 只有学生表），仅用于本机临时库；功能性页面（`emit-functional-page.mjs`）对嵌套 body 路径的表单/请求体构造本次未改未验证。
+
+---
+
+# 写操作的无关内部读（`read_after_write`）可省略（2026-10-20，编码者 Claude Sonnet 5.5，自报，未核实；governance-lite：本地 npm test + 一次回归，无独立审计）
+
+- 起因：demo03 Run-118 的 update 被拒绝（读语句 #2/#4 角色 `read_after_write` 的组装形态未实现）。这些读是服务端内部读，结果不进响应、也不是后续写语句的绑定来源。
+- 规则（`emit-route.mjs` `skippableInternalReads`）：仅当 `read_after_write` 的 SELECT 同时满足 (a) `result_assembly` 任一 `*statement_order*` 字段不引用、(b) `response_mappings` / `response_derived_mappings` / `pagination` 不引用、(c) 任何 `parameter_bindings` 的 `from_statement_order` 等字段不引用（绑定自身的 `statement_order` 不算）才省略；任何引用即保持原拒绝。其他角色、无写语句的操作不变；`read_before_write` 的处理（缺行 501）未改。
+- 可见性：路由里加注释 `跳过 statement_order N：…`；`G5-write-route-<op>` 缺口写明“内部读 read_after_write #N 未执行……读副作用 NOT_PROVEN”；implementation-map 的 `statements` 只列实际生成的语句。被省略语句自身的绑定一并剔除（不为它生成 body 校验）。
+- 验证：`npm test` 118 tests / 117 pass / 0 fail / 1 skip（新增 `tests/internal-read.test.mjs` 6 项，含多 INSERT 黄金文件 `fixtures/golden/multi-insert-route.ts`，由 HEAD 代码生成）；变异：分别去掉 result_assembly、响应映射、后续绑定三项引用检查，各使对应 1 个测试失败，已恢复。
+- 真实验证（Run-118 Spec -> `_codegen-trial/out-demo03-118-up`，本机 MySQL 8.4 库 `d03up`，端口 3979）：create 返回 `data:122`；用采集的 update 请求体（id/子表 id 换成新建行 122/32/19）PUT -> `{"code":0,"msg":"","data":true}`，学生/课程/班级行按请求更新，update_time 为服务器时间，受保护的学生 52、课程 31、班级 18 未变；GET get?id=122 回读与更新一致。
+- 已知局限：updater 写入的是请求体 `demo03courses[0].updater`（采集值 142），而不是会话头 9001——这是 Spec 的绑定（`body demo03courses[0].updater`），生成器照做；是否应绑会话用户属 spec-analyzer 范围。受保护的课程 31/班级 18 是为验证在本机库手工插入的行。服务与 mysqld 已按 pid 停止，`d03up` 保留在 `_localdb`。
