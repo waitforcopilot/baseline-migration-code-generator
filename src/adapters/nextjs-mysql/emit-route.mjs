@@ -145,6 +145,50 @@ export function listElementType(operation, binding, columnSchema = new Map()) {
   return observed.length > 0 && observed.every((element) => CANONICAL_INTEGER.test(String(element))) ? "integer" : null;
 }
 
+const WRITE_SQL = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i;
+const INSERT_SQL = /^\s*INSERT\s+INTO\b/i;
+
+/**
+ * last_insert_id_of_statement：同一操作内后续 INSERT 引用先前 INSERT 生成的自增主键。
+ * 只支持：from_statement_order 指向本操作中**更早**且存在的 INSERT；同一操作内所有此类绑定指向同一条主 INSERT
+ * （多个主候选不猜）；绑定所在语句存在且也是 INSERT。其余形态拒绝，不编造。
+ */
+function lastInsertIdRefusals(operation, binding) {
+  const reasons = [];
+  const label = `last_insert_id_of_statement（占位符 :${binding.placeholder ?? "?"}）`;
+  const statements = operation.statements ?? [];
+  const from = binding.from_statement_order;
+  const at = binding.statement_order;
+  if (!Number.isInteger(from)) {
+    return [`${label}：缺 from_statement_order，不知道引用哪条 INSERT`];
+  }
+  if (!Number.isInteger(at)) {
+    reasons.push(`${label}：绑定缺 statement_order，无法确认先后顺序`);
+  }
+  const source = statements.find((statement) => statement.order === from);
+  if (!source) {
+    reasons.push(`${label}：from_statement_order=${from} 在本操作中不存在`);
+  } else if (!INSERT_SQL.test(source.parameterized_sql ?? "")) {
+    reasons.push(`${label}：from_statement_order=${from} 指向的语句不是 INSERT（只有 INSERT 才有生成的主键）`);
+  }
+  if (Number.isInteger(at) && from >= at) {
+    reasons.push(`${label}：from_statement_order=${from} 不早于使用它的语句 #${at}（主 INSERT 必须先执行）`);
+  }
+  const user = statements.find((statement) => statement.order === at);
+  if (Number.isInteger(at) && !(user && INSERT_SQL.test(user.parameterized_sql ?? ""))) {
+    reasons.push(`${label}：使用该值的语句 #${at} 不存在或不是 INSERT`);
+  }
+  const mains = new Set(
+    (operation.parameter_bindings ?? [])
+      .filter((entry) => entry.transform === "last_insert_id_of_statement")
+      .map((entry) => entry.from_statement_order),
+  );
+  if (mains.size > 1) {
+    reasons.push(`${label}：同一操作内出现多个主 INSERT 候选（from_statement_order ${[...mains].join(", ")}），不猜哪个是主`);
+  }
+  return reasons;
+}
+
 /**
  * 检查一个操作是否可以生成。返回拒绝理由列表；空数组表示可生成。
  * @param {object} operation database-operations 里的操作
@@ -163,7 +207,7 @@ export function refusalReasons(operation, api = null, context = {}) {
     reasons.push(`Spec 标记该操作绑定不完整：缺 ${operation.completeness?.missing_fields?.join(", ") ?? "未知"}`);
   }
   for (const binding of operation.parameter_bindings ?? []) {
-    if (binding.transform && !SUPPORTED_REQUEST_TRANSFORMS.has(binding.transform)) {
+    if (binding.transform && !SUPPORTED_REQUEST_TRANSFORMS.has(binding.transform) && binding.transform !== "last_insert_id_of_statement") {
       reasons.push(`请求侧 transform 未实现：${binding.transform}`);
     }
     if (binding.transform === "iso8601_to_mysql_datetime" && binding.transform_args?.naive_wall_clock !== true) {
@@ -187,7 +231,9 @@ export function refusalReasons(operation, api = null, context = {}) {
     if (binding.transform === "epoch_ms_to_mysql_datetime" && !hasUtcOffset(binding.transform_args)) {
       reasons.push(`绑定 ${binding.source}:${binding.source_path} 缺 utc_offset_minutes：不得假设服务器进程时区，拒绝生成`);
     }
-    if (binding.source === "server") {
+    if (binding.source === "server" && binding.transform === "last_insert_id_of_statement") {
+      reasons.push(...lastInsertIdRefusals(operation, binding));
+    } else if (binding.source === "server") {
       if (binding.transform !== "server_now") {
         reasons.push(`参数来源未实现：server（transform ${binding.transform ?? "无"}）`);
       } else if (!hasDbWallClockOffset(binding.transform_args)) {
@@ -261,8 +307,9 @@ function makeRenderContext(operation, { sessionUserHeader = null } = {}) {
     validations: [],
     clock: new Map(),
     lists: new Map(),
-    uses: { clock: false, naive: false, epoch: false, list: false },
+    uses: { clock: false, naive: false, epoch: false, list: false, nested: false },
     nextId: 0,
+    statementIndexByOrder: new Map((operation.statements ?? []).map((statement, index) => [statement.order, index])),
   };
 }
 
@@ -279,6 +326,11 @@ function bindingExpression(binding, index, ctx) {
     ctx.uses.clock = true;
     return name;
   }
+  if (binding.transform === "last_insert_id_of_statement") {
+    // 主 INSERT 已在前面执行并取得 insertId（refusalReasons 保证 from 更早且是 INSERT）。
+    const writeIndex = ctx.statementIndexByOrder.get(binding.from_statement_order);
+    return writeIndex === undefined ? null : `write${writeIndex}.insertId`;
+  }
   if (binding.source === "session") {
     return `request.headers.get(${JSON.stringify(ctx.sessionUserHeader)})`;
   }
@@ -290,7 +342,7 @@ function bindingExpression(binding, index, ctx) {
       : binding.source === "header"
         ? `request.headers.get(${JSON.stringify(binding.source_path)})`
         : binding.source === "body"
-          ? `(body[${JSON.stringify(binding.source_path)}] as BindValue)`
+          ? `(${bodyRef(binding.source_path, ctx.uses)} as BindValue)`
           : null;
   if (raw === null) return null;
   if (binding.transform === "iso8601_to_mysql_datetime" || (binding.transform === "epoch_ms_to_mysql_datetime" && binding.source === "body")) {
@@ -563,6 +615,21 @@ export function headerGuardRules(operation) {
 const CANONICAL_INTEGER_SOURCE = CANONICAL_INTEGER.toString();
 
 const HELPERS = {
+  nested: `// 取嵌套请求体字段（Spec 的展平路径已拆成段；数字段是数组下标）。沿途缺失或类型不符返回 undefined。
+function bodyAt(root: unknown, segments: (string | number)[]): any {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return undefined;
+      current = current[segment];
+    } else {
+      if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+      current = (current as Record<string, unknown>)[segment];
+    }
+  }
+  return current;
+}
+`,
   clock: `// 把时刻格式化成数据库墙钟字面量（UTC + offsetMinutes）。毫秒不足三位时去掉尾随 0、整秒不带小数，
 // 与采集到的 SQL 字面量同形；小数秒交给 MySQL 按列精度处理，这里不自行舍入。
 function formatMysqlWallClock(epochMs: number, offsetMinutes: number): string {
@@ -620,6 +687,24 @@ function epochMsToMysqlDatetime(value: unknown, offsetMinutes: number): string |
 `,
 };
 
+/**
+ * 请求体字段的取值表达式。Spec 的 body 路径是点号/下标展平记法（如 demo03courses[0].name、demo03grade.name），
+ * 对应嵌套 JSON；单段路径（不含 . 和 [）保持原来的 body["x"] 形态不变。
+ * 嵌套路径沿途缺失/类型不符一律得到 undefined，由调用方的"缺字段 400"处理。
+ */
+export function bodyRef(path, uses) {
+  if (!/[.\[]/.test(path)) return `body[${JSON.stringify(path)}]`;
+  const segments = [];
+  for (const part of String(path).split(".")) {
+    const match = /^([^\[\]]*)((?:\[\d+\])*)$/.exec(part);
+    if (!match) return `body[${JSON.stringify(path)}]`;
+    if (match[1] !== "") segments.push(match[1]);
+    for (const index of match[2].matchAll(/\[(\d+)\]/g)) segments.push(Number(index[1]));
+  }
+  uses.nested = true;
+  return `bodyAt(body, ${JSON.stringify(segments)})`;
+}
+
 function helperSource(uses) {
   // epoch 依赖 formatMysqlWallClock，所以 clock 的格式化函数在 epoch/clock 任一用到时都要有。
   const parts = [];
@@ -627,6 +712,7 @@ function helperSource(uses) {
   if (uses.naive) parts.push(HELPERS.naive);
   if (uses.epoch) parts.push(HELPERS.epoch);
   if (uses.list) parts.push(HELPERS.list);
+  if (uses.nested) parts.push(HELPERS.nested);
   return parts.length > 0 ? `\n${parts.join("\n")}` : "";
 }
 
@@ -661,7 +747,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
   const bodies = [];
   const refused = [];
   const sessionUserHeader = session?.user_id?.source === "request_header" ? session.user_id.header : null;
-  const uses = { clock: false, naive: false, epoch: false, list: false };
+  const uses = { clock: false, naive: false, epoch: false, list: false, nested: false };
 
   for (const operation of operations) {
     const reasons = refusalReasons(operation, apiById.get(operation.operation_id), { sessionUserHeader, columnSchema });
@@ -758,7 +844,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     // ---- 所有校验与"先算"的值都在任何 SQL 之前 ----
     const fieldPlan = bodyFieldPlan(operation, columnSchema);
     for (const [path, info] of fieldPlan) {
-      const access = `body[${JSON.stringify(path)}]`;
+      const access = bodyRef(path, ctx.uses);
       lines.push(`    if (${access} === undefined) {`);
       lines.push(`      return Response.json({ error: "missing body field", field: ${JSON.stringify(path)} }, { status: 400 });`);
       lines.push(`    }`);
@@ -799,6 +885,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     uses.naive ||= ctx.uses.naive;
     uses.epoch ||= ctx.uses.epoch;
     uses.list ||= ctx.uses.list;
+    uses.nested ||= ctx.uses.nested;
 
     const hasWrite = statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql));
     for (const { statement, index, rendered } of renderedStatements) {

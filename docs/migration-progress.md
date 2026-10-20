@@ -480,3 +480,23 @@ $ npm test
 - 功能性页面：批量删除操作有 Spec 列表绑定时渲染行首复选框（`data-action="select-row"`）和“批量删除”按钮（`data-action="batch-delete"`，未选中禁用，成功后刷新并清空选择，参数名取列表绑定的 source_path），不再有 `G3-functional-batch-delete-missing`。
 - 验证：`npm test` 104 tests / 103 pass / 0 fail / 1 skip；变异（去掉行数等于元素数、重复检查、上限、规范整数检查、空元素检查、占位符个数、页面写死 ids）各使对应测试失败。副本库 Playwright 端到端 21/21（新增两条→勾选→批量删除→deleted=1、updater=9001、update_time 为当前时间；general log 的 SELECT/UPDATE IN 列表与 tenant_id=1；空/重复/abc/空元素→400 且 0 次 Execute；存在+不存在→501 且存在的行未删、只有 SELECT；缺会话头→400）。副本库已 DROP，`cg_demo01_112` 校验和仍为 3448341657。
 - 限制：Spec 只观察到长度 2；失败路径与部分存在的目标行为未观察（NOT_PROVEN）；仅 query 来源与整数列；单次请求内无事务（逐条自动提交，沿用 Spec）。
+
+---
+
+# demo03 Run-116 只读 verify 的两个发现（2026-10-20，编码者 Claude Sonnet 5.5；governance-lite）
+
+- 形状 `…page-shape-ae60b9a597e2`（`description=准备数据`）缺 `data.list`、total=0：**根因在 Spec 契约，不在生成器**。该形状的 database-operations 只有一条 `SELECT COUNT(*) … AND (description = :query_description)`（目标用的是等值 `=`，不是 LIKE；采集字面量 `'准备数据'` 在目标上没有命中行，所以目标没有执行列表查询），`response_mappings` 只有 `COUNT(*)>data.total`，`result_assembly` 根是对象 `data`，没有 `data.list` 的语句或映射，`unmapped_response_paths` 为空，却标了 `binding_complete`。生成器如实照做。副本库实测：`description = '准备数据'` 命中 0 行，`LIKE '%准备数据%'` 命中 24 行（种子描述是 `<p>准备数据 seed 测试</p>`）；total=0 与 Spec 一致。若在生成器里补 list，就必须编造一条未观察的列表 SQL，按约定停下，退回 spec-analyzer：空数组/未执行列表查询的形状不应判 binding_complete（或应提供 list 的响应映射与语句）。
+- verify 的 `refused:head` 失败是验证器缺陷：对非 GET 方法（含 HEAD）一律带请求体 `{}`，fetch 对 HEAD/GET/OPTIONS 带 body 直接抛 TypeError，被记成“请求异常”。已改为 GET/HEAD/OPTIONS 不带 body（其它方法不变），判据未放宽（HEAD 返回 2xx 仍判失败，404/405 判“被拒绝”）；补测试与变异。
+- 复验（`out-demo03-116-fn2-verify`，副本库 `cg_demo03_116`，只读）：除上述 ae60 形状外其余 acceptance_case 全部 passed，`refused:head` passed，功能性页面渲染 passed。副本库已 DROP；`cg_demo01_112` 校验和 3448341657 未变。
+
+---
+
+# 多 INSERT：`last_insert_id_of_statement` 绑定（2026-10-20，编码者 Claude Sonnet 5.5，自报，未核实；governance-lite：本地 npm test + 一次回归，无独立审计）
+
+- 路由（`emit-route.mjs`）：同一操作内后续 INSERT 的占位符（spec-analyzer 产出 `{source:"server", transform:"last_insert_id_of_statement", from_statement_order, table, placeholder}`）绑定为主 INSERT 的 `write<N>.insertId`；按 `statement_order` 先主后子，响应 `data` 沿用已有 `insert_generated_key`（也是主 INSERT 的 insertId）。单 INSERT 操作的生成物不变（黄金文件逐字节断言）。
+- 拒绝（`refusalReasons`，不编造）：缺 `from_statement_order`；指向不存在的语句、非 INSERT、或不早于使用方语句；使用方语句不存在/非 INSERT/绑定缺 `statement_order`；同一操作内多个不同的主 INSERT；占位符无绑定（既有 unresolved 拒绝）。
+- 连带修复：Spec 的 body 路径是展平记法（`demo03courses[0].name`、`demo03grade.name`），原先按字面键 `body["demo03courses[0].name"]` 取值，对真实嵌套请求体必然 400。现多段路径按段取嵌套值（emit `bodyAt(body, [...])`，沿途缺失/类型不符 -> undefined -> 400）；单段路径仍是 `body["x"]`，既有生成物不变。
+- 事务：沿用现状（`runWrite` 逐条 autocommit，无事务工具），未引入新机制。多语句中途失败会半写（失败路径未采集，NOT_PROVEN），已写入 `G5-write-route-<op>` 缺口。
+- 验证：`npm test` 112 tests / 111 pass / 0 fail / 1 skip（新增 `tests/multi-insert.test.mjs` 7 项）；变异：去掉“from 须早于使用方”校验、把 insertId 换成固定值，各使 1 个测试失败，已恢复。
+- 真实验证（demo03 Run-116 Spec 包重新生成到 `_codegen-trial/out-demo03-116-pk`，本机 MySQL 8.4 临时库 `d03pk`，种子 26 行学生）：POST create（采集请求体，`x-session-user-id: 9001`、`tenant-id: 1`）-> `{"code":0,"msg":"","data":122}`，学生新增 1 行（id=122），课程 1 行与班级 1 行的 `student_id` 均为 122，其余字段与采集一致（creator/updater=9001，tenant_id=1，create/update_time 为服务器时间）。缺课程数组 -> 400 且库不变（27 行学生）。服务与 mysqld 已按 pid 停止，`d03pk` 保留在 `_localdb` 数据目录（临时库）。
+- 局限：课程/班级表的 DDL 由 database-schema 手写（`ddl03.sql` 只有学生表），仅用于本机临时库；功能性页面（`emit-functional-page.mjs`）对嵌套 body 路径的表单/请求体构造本次未改未验证。

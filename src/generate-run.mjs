@@ -326,6 +326,10 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
             ? "未观察到的错误响应（对象不存在、参数非法、重复提交、权限不足）为 NOT_PROVEN：写前读取（角色未证明）无行时返回 501 且不执行写语句，" +
               "该读取带 deleted = 0，所以已软删的行也按“不存在”处理；"
             : "本操作没有写前读取；未观察到的错误响应（参数非法、重复提交、权限不足）为 NOT_PROVEN：") +
+          (bindings.some((binding) => binding.transform === "last_insert_id_of_statement")
+            ? "多 INSERT 操作：先执行主 INSERT，取其 insertId 作为后续 INSERT 的外键占位符值并作为响应 data；各语句逐条自动提交、不在事务里，" +
+              "中途某条失败会留下已写入的半截数据（失败路径未采集，NOT_PROVEN）；insertId 来源于值与回读的推导（DERIVED），不是已证明的外键约束；"
+            : "") +
           (bindings.some((binding) => binding.transform === "comma_list_to_in_list")
             ? "批量（列表参数）操作：写前读取行数必须等于请求元素数才执行写语句；部分存在时目标行为未观察，不做部分写，返回 501。"
             : "") +

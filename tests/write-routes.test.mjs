@@ -652,3 +652,41 @@ http.createServer((req, res) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("负向形状检查：HEAD/GET/OPTIONS 探测不带请求体；路由不存在（404）按“被拒绝”如实判通过，200 判失败", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-head-"));
+  try {
+    writeFileSync(join(dir, "package.json"), json({ name: "fake", scripts: { start: "node server.mjs" } }));
+    writeFileSync(
+      join(dir, "server.mjs"),
+      `import http from "node:http";
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((req, res) => {
+  // /open 对 HEAD 返回 200（被拒绝的形态不该成功），其它一律 404
+  res.writeHead(req.url.startsWith("/open") ? 200 : 404, { "content-type": "application/json" });
+  res.end(req.method === "HEAD" ? undefined : JSON.stringify({ error: "not found" }));
+}).listen(port);
+`,
+    );
+    const results = await verifyAgainstDatabase({
+      projectDir: dir,
+      port: 39774,
+      env: {},
+      cases: [],
+      refusedShapes: [
+        { label: "refused:head", path: "/", query: "", method: "HEAD" },
+        { label: "refused:options", path: "/x", query: "", method: "OPTIONS" },
+        { label: "refused:get", path: "/x", query: "a=1", method: "GET" },
+        { label: "refused:open-head", path: "/open", query: "", method: "HEAD" },
+      ],
+      packageManager: "npm",
+    });
+    const byLabel = Object.fromEntries(results.refused_shape_checks.map((check) => [check.label, check]));
+    for (const label of ["refused:head", "refused:options", "refused:get"]) assert.equal(byLabel[label].verdict, "passed", JSON.stringify(byLabel[label]));
+    assert.equal(byLabel["refused:head"].status, 404);
+    assert.equal(byLabel["refused:open-head"].verdict, "failed", "HEAD 返回 200 不是“被拒绝”，不放宽判据");
+    assert.ok(!byLabel["refused:head"].error);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

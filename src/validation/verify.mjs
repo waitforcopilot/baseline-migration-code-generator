@@ -137,10 +137,12 @@ async function assertRefusedShapes({ base, refusedShapes }) {
     const url = `${base}${shape.path}${shape.query ? `?${shape.query}` : ""}`;
     try {
       // 守卫在任何 SQL 之前返回，所以用原方法探测是安全的：被拒绝的形态不会落库。
+      // GET/HEAD/OPTIONS 不能带请求体（fetch 会直接抛 TypeError，被误记成“请求异常”）；其它方法保持原探测方式。
+      const hasBody = shape.method && !/^(GET|HEAD|OPTIONS)$/i.test(shape.method);
       const response = await fetch(url, {
         method: shape.method ?? "GET",
-        headers: shape.method && shape.method !== "GET" ? { "content-type": "application/json" } : undefined,
-        body: shape.method && shape.method !== "GET" ? "{}" : undefined,
+        headers: hasBody ? { "content-type": "application/json" } : undefined,
+        body: hasBody ? "{}" : undefined,
         signal: AbortSignal.timeout(20_000),
       });
       const text = await response.text();
