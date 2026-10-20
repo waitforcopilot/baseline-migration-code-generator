@@ -33,6 +33,69 @@ function bindingFor(dbOperation, source, path) {
   return (dbOperation?.parameter_bindings ?? []).find((binding) => binding.source === source && binding.source_path === path) ?? null;
 }
 
+/** 语句的主表：UPDATE <t> / INSERT INTO <t> / 首个 FROM <t>。 */
+function tableOfStatement(sql) {
+  const match = /^\s*(?:UPDATE\s+|INSERT\s+(?:IGNORE\s+)?INTO\s+|REPLACE\s+INTO\s+)([A-Za-z_][A-Za-z0-9_]*)/i.exec(sql ?? "") ?? /\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/i.exec(sql ?? "");
+  return match ? match[1].toLowerCase() : null;
+}
+
+/** 读操作（SELECT）读的表：第一条语句的 FROM。 */
+function readTableOf(dbOperation) {
+  return tableOfStatement(dbOperation?.statements?.[0]?.parameterized_sql);
+}
+
+/**
+ * 语句里 `列 = :占位符`（SET / WHERE）与 INSERT 的 (列...) VALUES (值...) 对位，得到 { table, column, placeholder } 列表。
+ * 纯文本规则，不依赖表名/列名字面量。
+ */
+function columnPlaceholderPairs(dbOperation) {
+  const pairs = [];
+  for (const statement of dbOperation?.statements ?? []) {
+    const sql = statement.parameterized_sql ?? "";
+    const table = tableOfStatement(sql);
+    if (!table) continue;
+    const insert = /^\s*(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)\s*VALUES\s*\(([^)]*)\)/i.exec(sql);
+    if (insert) {
+      const columns = insert[1].split(",").map((entry) => entry.trim().toLowerCase());
+      const values = insert[2].split(",").map((entry) => entry.trim());
+      columns.forEach((column, index) => {
+        const placeholder = /^:([A-Za-z0-9_]+)$/.exec(values[index] ?? "")?.[1];
+        if (placeholder) pairs.push({ table, column, placeholder });
+      });
+      continue;
+    }
+    for (const match of sql.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*:([A-Za-z0-9_]+)/g)) pairs.push({ table, column: match[1].toLowerCase(), placeholder: match[2] });
+  }
+  return pairs;
+}
+
+/**
+ * 父子表外键证据：create 操作里某个 INSERT 的列取值是 last_insert_id_of_statement 绑定（主 INSERT 生成的主键），
+ * 即 { childTable, column, parentTable }。没有这类绑定就没有证据（不按列名/表名猜）。
+ */
+function childLinksOf(createDb) {
+  const parentOf = new Map();
+  for (const binding of createDb?.parameter_bindings ?? []) {
+    if (binding.transform === "last_insert_id_of_statement" && binding.table) parentOf.set(binding.placeholder, String(binding.table).toLowerCase());
+  }
+  const links = [];
+  for (const pair of columnPlaceholderPairs(createDb)) {
+    if (parentOf.has(pair.placeholder) && pair.table !== parentOf.get(pair.placeholder)) links.push({ childTable: pair.table, column: pair.column, parentTable: parentOf.get(pair.placeholder) });
+  }
+  return links;
+}
+
+/** 读操作的返回字段：数组 data[].<f> 或 单对象 data.<f>（列 → 字段名）。 */
+function responseFieldsOf(dbOperation, array) {
+  const re = array ? /^data\[\]\.([^.[\]]+)$/ : /^data\.([^.[\]]+)$/;
+  const fields = [];
+  for (const mapping of dbOperation?.response_mappings ?? []) {
+    const match = re.exec(mapping.target_json_path);
+    if (match) fields.push({ field: match[1], column: String(mapping.source_alias ?? mapping.source_column).toLowerCase() });
+  }
+  return fields;
+}
+
 function dataListFields(dbOperation) {
   const seen = new Set();
   const fields = [];
@@ -70,6 +133,30 @@ function observedHeaderTexts(componentsSpec, fieldCount) {
     if (best === null || row.length > best.length) best = row;
   }
   return best ? best.slice(0, fieldCount).map((label) => String(label.text)) : null;
+}
+
+/**
+ * body 展平路径 → 段：`[n]` 是数组下标（数字），其余是对象键。与 emit-route.mjs 的 bodyRef 同一规则
+ * （demo03courses[0].name → ["demo03courses", 0, "name"]）。解析不了的当作单段键。
+ */
+export function parseBodyPath(path) {
+  const segments = [];
+  for (const part of String(path).split(".")) {
+    const match = /^([^\[\]]*)((?:\[\d+\])*)$/.exec(part);
+    if (!match) return [String(path)];
+    if (match[1] !== "") segments.push(match[1]);
+    for (const index of match[2].matchAll(/\[(\d+)\]/g)) segments.push(Number(index[1]));
+  }
+  return segments;
+}
+
+function valueAtSegments(root, segments) {
+  let current = root;
+  for (const segment of segments) {
+    if (current === null || typeof current !== "object") return undefined;
+    current = current[segment];
+  }
+  return current;
 }
 
 function exampleOf(parameter) {
@@ -162,7 +249,34 @@ export function emitFunctionalPage({
   }));
 
   // ---- 3. 主键：get 操作的 query 参数所绑定的列，对应到列表里的字段 ----
-  const getApi = apis.find((api) => api.method === "GET" && db.get(api.operation_id)?.response_envelope?.payload_kind === "object" && (db.get(api.operation_id)?.response_envelope?.data_path ?? null) === null && queryParams(api).length === 1);
+  // 单对象读候选：GET、返回单对象、单个 query 参数。其中“子表读取”（读的表+参数列恰是 create 里
+  // 以主 INSERT 生成键填充的外键列）不是主表对象读，先排除；剩下的按“返回字段与列表字段重合数”取唯一最高，
+  // 并列最高 → 不猜，记缺口、不选。
+  const objectReads = apis.filter((api) => api.method === "GET" && db.get(api.operation_id)?.response_envelope?.payload_kind === "object" && (db.get(api.operation_id)?.response_envelope?.data_path ?? null) === null && queryParams(api).length === 1);
+  const createForLinks = apis.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null;
+  const childLinks = childLinksOf(createForLinks ? db.get(createForLinks.operation_id) : null);
+  const paramColumnOf = (api) => {
+    const dbOperation = db.get(api.operation_id);
+    const parameter = queryParams(api)[0];
+    const binding = parameter ? bindingFor(dbOperation, "query", parameter.name) : null;
+    return binding ? columnOfPlaceholder(dbOperation, binding.placeholder) : null;
+  };
+  const isChildRead = (api) => childLinks.some((link) => link.childTable === readTableOf(db.get(api.operation_id)) && link.column === paramColumnOf(api));
+  const listFieldNames = new Set(fields.map((entry) => entry.field));
+  const getCandidates = objectReads.filter((api) => !isChildRead(api));
+  const overlapOf = (api) => objectFields(db.get(api.operation_id)).filter((entry) => listFieldNames.has(entry.field)).length;
+  const bestOverlap = Math.max(-1, ...getCandidates.map(overlapOf));
+  const bestReads = getCandidates.filter((api) => overlapOf(api) === bestOverlap);
+  const getApi = bestReads.length === 1 ? bestReads[0] : null;
+  if (bestReads.length > 1) {
+    gap(
+      "G3-functional-get-ambiguous",
+      "按主键读取",
+      `有 ${bestReads.length} 个单对象读取操作（${bestReads.map((api) => api.path_template).join(", ")}）与列表字段的重合数并列最高（${bestOverlap}），无法唯一确定主表对象读取；不猜，修改/删除/批量删除控件不渲染。`,
+      "页面没有修改/删除/批量删除功能。",
+      "spec-analyzer（读取操作归属）/ code-generator",
+    );
+  }
   const getDb = getApi ? db.get(getApi.operation_id) : null;
   const pkParamOf = (api, dbOperation) => {
     const parameter = queryParams(api)[0];
@@ -248,27 +362,116 @@ export function emitFunctionalPage({
   );
 
   // ---- 6. 表单字段（create/update） ----
-  const formFields = (api) => {
+  // 主子表嵌套：body 参数（如 array/object 型）在数据库契约里被绑定到展平路径叶子（demo03courses[0].name），
+  // 此时表单渲染这些叶子，不渲染整个 array/object 参数；提交时按同一路径规则还原嵌套请求体。
+  const formFields = (api, { nestedManual = false } = {}) => {
     const dbOperation = db.get(api.operation_id);
-    return bodyParams(api).map((parameter) => {
-      const binding = bindingFor(dbOperation, "body", parameter.name);
-      const example = exampleOf(parameter);
-      let kind = "text";
-      if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
-      else if (parameter.type === "number") kind = "number";
-      else if (isLongText(example)) kind = "textarea";
-      return { name: parameter.name, label: parameter.name, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number" };
-    });
+    const fieldsOf = (parameter) => {
+      const nestedPaths = [];
+      for (const binding of dbOperation?.parameter_bindings ?? []) {
+        if (binding.source !== "body") continue;
+        const path = String(binding.source_path);
+        if ((path.startsWith(`${parameter.name}[`) || path.startsWith(`${parameter.name}.`)) && !nestedPaths.includes(path)) nestedPaths.push(path);
+      }
+      if (nestedPaths.length === 0) {
+        const binding = bindingFor(dbOperation, "body", parameter.name);
+        const example = exampleOf(parameter);
+        let kind = "text";
+        if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
+        else if (parameter.type === "number") kind = "number";
+        else if (isLongText(example)) kind = "textarea";
+        return [{ name: parameter.name, label: parameter.name, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number" }];
+      }
+      return nestedPaths.map((path) => {
+        const segments = parseBodyPath(path);
+        const binding = bindingFor(dbOperation, "body", path);
+        const example = valueAtSegments({ [parameter.name]: exampleOf(parameter) }, segments);
+        let kind = "text";
+        if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
+        else if (typeof example === "number") kind = "number";
+        else if (isLongText(example)) kind = "textarea";
+        const label = nestedManual ? `${path}（需手工提供，Spec 未采集到子表读取）` : path;
+        return { name: path, label, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number", path: segments };
+      });
+    };
+    return bodyParams(api).flatMap(fieldsOf);
   };
   const create = writeApis.create && canWrite(writeApis.create) ? { api: writeApis.create, fields: formFields(writeApis.create) } : null;
   const getFieldNames = new Set(objectFields(getDb).map((entry) => entry.field));
   const updateReady = writeApis.update && canWrite(writeApis.update) && getApi && getPk.param && pkListField;
-  const update = updateReady ? { api: writeApis.update, fields: formFields(writeApis.update) } : null;
-  const updateIdField = update ? update.fields.find((field) => {
+  const update = updateReady ? { api: writeApis.update, fields: formFields(writeApis.update, { nestedManual: true }) } : null;
+  const updateIdField = update ? update.fields.filter((field) => !field.path).find((field) => {
     const binding = bindingFor(db.get(update.api.operation_id), "body", field.name);
     return binding && columnOfPlaceholder(db.get(update.api.operation_id), binding.placeholder) === getPk.column;
   })?.name ?? null : null;
   const updateFinal = update && updateIdField ? { ...update, idField: updateIdField, fields: update.fields.filter((field) => field.name !== updateIdField) } : null;
+
+  // ---- 6b. 子表读取回填修改表单 ----
+  // 叶子 → (表, 列)：由 update 的 SET/WHERE 语句里 `列 = :叶子占位符` 得到；同一参数（如 courses）下的叶子按“落在哪张表的最多”
+  // 唯一确定该参数对应的子表（并列不猜）。子表读取 = 读该表、参数列恰是 create 里以主表生成键填充的外键列、
+  // 且父表就是主表对象读读的表；参数值取行主键。返回字段按“列”对应到叶子（不是靠名字）。数组响应取 [0]（页面只支持下标 [0]）。
+  const children = [];
+  const childBackfilled = new Set();
+  if (updateFinal && getApi) {
+    const updateDb = db.get(updateFinal.api.operation_id);
+    const mainTable = readTableOf(getDb);
+    const pairs = columnPlaceholderPairs(updateDb);
+    const leafPlaceholder = (field) => bindingFor(updateDb, "body", field.name)?.placeholder ?? null;
+    const groups = new Map();
+    for (const field of updateFinal.fields.filter((entry) => entry.path)) {
+      const key = String(field.path[0]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(field);
+    }
+    for (const leaves of groups.values()) {
+      const votes = new Map();
+      for (const leaf of leaves) {
+        const tables = new Set(pairs.filter((pair) => pair.placeholder === leafPlaceholder(leaf)).map((pair) => pair.table));
+        for (const table of tables) votes.set(table, (votes.get(table) ?? 0) + 1);
+      }
+      const top = Math.max(0, ...votes.values());
+      const topTables = [...votes].filter(([, count]) => count === top).map(([table]) => table);
+      if (topTables.length !== 1) continue;
+      const childTable = topTables[0];
+      const readers = apis.filter((api) => api.method === "GET" && queryParams(api).length === 1 && api !== getApi).filter((api) => readTableOf(db.get(api.operation_id)) === childTable &&
+        childLinks.some((link) => link.childTable === childTable && link.parentTable === mainTable && link.column === paramColumnOf(api)));
+      if (readers.length !== 1) continue;
+      const reader = readers[0];
+      const readerDb = db.get(reader.operation_id);
+      const array = readerDb.response_envelope?.payload_kind === "array";
+      const responseFields = responseFieldsOf(readerDb, array);
+      const parameter = queryParams(reader)[0];
+      const mapped = [];
+      for (const leaf of leaves) {
+        const column = pairs.find((pair) => pair.placeholder === leafPlaceholder(leaf) && pair.table === childTable)?.column;
+        const response = column ? responseFields.find((entry) => entry.column === column) : null;
+        if (response) mapped.push({ name: leaf.name, key: response.field });
+      }
+      if (mapped.length === 0) continue;
+      children.push({ path: reader.path_template, param: parameter.name, array, fields: mapped, table: childTable });
+      for (const entry of mapped) childBackfilled.add(entry.name);
+    }
+    // 子表读取自身的请求头（沿用同一规则；缺值 → 放弃回填，不影响其它控件）
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const reader = apis.find((api) => api.path_template === children[index].path && api.method === "GET");
+      const added = {};
+      let ok = true;
+      for (const binding of (db.get(reader.operation_id).parameter_bindings ?? []).filter((entry) => entry.source === "header")) {
+        const name = String(binding.source_path).toLowerCase();
+        if (requestHeaders[name] !== undefined || added[name] !== undefined) continue;
+        const value = requestHeaderOverrides[name] !== undefined ? requestHeaderOverrides[name] : binding.value;
+        if (value === null || value === undefined || String(value) === "") ok = false;
+        else added[name] = String(value);
+      }
+      if (!ok) {
+        for (const entry of children[index].fields) childBackfilled.delete(entry.name);
+        children.splice(index, 1);
+      } else Object.assign(requestHeaders, added);
+    }
+    for (const field of updateFinal.fields) {
+      if (field.path && childBackfilled.has(field.name)) field.label = `${field.name}（由子表读取回填，读不到时需手工提供）`;
+    }
+  }
   const removeOk = writeApis.remove && canWrite(writeApis.remove) && getPk.column && pkListField &&
     columnOfPlaceholder(db.get(writeApis.remove.operation_id), bindingFor(db.get(writeApis.remove.operation_id), "query", queryParams(writeApis.remove)[0].name)?.placeholder ?? "") === getPk.column;
   const remove = removeOk ? { api: writeApis.remove, param: queryParams(writeApis.remove)[0].name } : null;
@@ -291,7 +494,28 @@ export function emitFunctionalPage({
   if (writeApis.create && create === null && !sessionGapNeeded) gap("G3-functional-create-missing", "新增", "create 操作无法派生表单，新增控件不渲染。");
   if (!writeApis.update) gap("G3-functional-update-missing", "修改", "没有已生成的 update 操作，修改控件不渲染。");
   else if (!updateFinal && canWrite(writeApis.update)) gap("G3-functional-update-missing", "修改", "修改需要已生成的按主键读取操作（get）和能对应到主键的 update body 字段，条件不满足，修改控件不渲染。");
-  if (!getApi) gap("G3-functional-get-missing", "按主键读取", "没有已生成的单对象读取操作，修改前不能取回当前值，修改控件不渲染。");
+  if (updateFinal) {
+    const childPaths = updateFinal.fields.filter((field) => field.path && !childBackfilled.has(field.name)).map((field) => field.name);
+    if (children.length > 0) {
+      gap(
+        "G3-functional-update-child-backfill",
+        children.map((child) => child.path).join(", "),
+        `修改表单的子表字段（${[...childBackfilled].join(", ")}）在编辑时由子表读取操作回填：${children.map((child) => `${child.path}?${child.param}=<行主键>（${child.array ? "数组响应只取第 1 条 [0]" : "单对象响应"}）`).join("；")}。依据：create 操作里子表 INSERT 的外键列由主 INSERT 生成键填充（推导，不是证明），所以该读取的参数值取主表行主键，返回字段按数据库列对应到叶子。读取失败、数组为空或字段缺失时对应叶子保持空，仍可手工填写。`,
+        "页面只支持子表数组下标 [0]：子表有多行时只能回填并修改第 1 行；父子外键关系来自 Spec 的推导而非 DDL 外键。",
+        "spec-analyzer（外键证据）/ code-generator",
+      );
+    }
+    if (childPaths.length > 0) {
+      gap(
+        "G3-functional-update-child-ids-manual",
+        childPaths.join(", "),
+        `修改的请求体含子表嵌套字段（${childPaths.join(", ")}），其中有子表主键/外键（如 .id、.studentId）。这些值只能由子表读取操作回填，但 Spec 没有已生成的子表读取路由（读取操作缺数据库绑定或未生成），页面拿不到；修改表单把这些字段列为必填输入，标签注明“需手工提供”，不编造值。`,
+        "修改子表时用户必须手工填写子表标识；填错的值会按路由原样写入/定位（后端不校验归属）。",
+        "spec-analyzer（子表读取操作的数据库绑定）/ code-generator",
+      );
+    }
+  }
+  if (!getApi && bestReads.length === 0) gap("G3-functional-get-missing", "按主键读取", "没有已生成的单对象读取操作，修改前不能取回当前值，修改控件不渲染。");
   if (!writeApis.remove) gap("G3-functional-delete-missing", "删除", "没有已生成的单条 delete 操作，删除控件不渲染。");
   else if (!remove && canWrite(writeApis.remove)) gap("G3-functional-delete-missing", "删除", "delete 操作的 id 参数无法对应到列表主键，删除控件不渲染。");
   if (!writeApis.batch) {
@@ -329,7 +553,7 @@ export function emitFunctionalPage({
     filters: filterDefs,
     get: getApi && getPk.param ? { path: getApi.path_template, param: getPk.param, fields: [...getFieldNames] } : null,
     create: create && { path: create.api.path_template, fields: create.fields },
-    update: updateFinal && { path: updateFinal.api.path_template, method: updateFinal.api.method, idField: updateFinal.idField, fields: updateFinal.fields },
+    update: updateFinal && { path: updateFinal.api.path_template, method: updateFinal.api.method, idField: updateFinal.idField, fields: updateFinal.fields, ...(children.length > 0 ? { children: children.map(({ path, param, array, fields: childFields }) => ({ path, param, array, fields: childFields })) } : {}) },
     remove: remove && { path: remove.api.path_template, param: remove.param },
     batch: batch && { path: batch.api.path_template, param: batch.param, separator: batch.separator },
   };
@@ -351,9 +575,65 @@ export function emitFunctionalPage({
   };
 }
 
+/**
+ * 页面里的嵌套请求体构造（仅当表单含展平路径叶子时才内联进页面）。纯函数、无 React 依赖：
+ * 测试与验证脚本用 node:module 的 stripTypeScriptTypes 去掉类型后直接执行同一份源码。
+ */
+export const NESTED_BODY_HELPERS_SOURCE = `type Segment = string | number;
+type BodyField = { name: string; kind: string; sendAs: string; path?: Segment[] };
+
+/** 把叶子值写到路径上：段是数字 → 数组下标（沿途缺失则建数组），否则对象键（沿途缺失则建对象）。 */
+function setAtPath(root: Record<string, unknown>, path: Segment[], value: unknown): void {
+  let current: any = root;
+  for (let index = 0; index < path.length; index += 1) {
+    const segment = path[index];
+    if (index === path.length - 1) {
+      current[segment] = value;
+      return;
+    }
+    if (current[segment] === undefined || current[segment] === null) current[segment] = typeof path[index + 1] === "number" ? [] : {};
+    current = current[segment];
+  }
+}
+
+function valueAtPath(root: unknown, path: Segment[]): unknown {
+  let current: any = root;
+  for (const segment of path) {
+    if (current === null || typeof current !== "object") return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+/** 按字段表构造请求体：有 path 的字段按路径写入嵌套结构，没有的按字段名写顶层键。 */
+function buildRequestBody(fields: BodyField[], values: Record<string, string>): { body: Record<string, unknown> } | { error: string } {
+  const body: Record<string, unknown> = {};
+  for (const field of fields) {
+    const raw = values[field.name] ?? "";
+    if (raw.trim() === "") return { error: \`字段 \${field.name} 不能为空\` };
+    let value: unknown;
+    if (field.kind === "datetime") {
+      const ms = new Date(raw).getTime();
+      if (Number.isNaN(ms)) return { error: \`字段 \${field.name} 不是有效的日期时间\` };
+      value = field.sendAs === "string" ? String(ms) : ms;
+    } else if (field.kind === "number") {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return { error: \`字段 \${field.name} 不是有效数字\` };
+      value = parsed;
+    } else {
+      value = raw;
+    }
+    setAtPath(body, field.path ?? [field.name], value);
+  }
+  return { body };
+}
+`;
+
 function renderSource(config) {
   const j = (value) => JSON.stringify(value);
+  const nested = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.path));
   const hasEdit = Boolean(config.update);
+  const hasChildren = Boolean(config.update?.children?.length);
   const hasCreate = Boolean(config.create);
   const hasForm = hasCreate || hasEdit;
   const hasDelete = Boolean(config.remove);
@@ -365,7 +645,7 @@ function renderSource(config) {
 import { useCallback, useEffect, useState } from "react";
 
 type Row = Record<string, unknown>;
-type Field = { name: string; label: string; kind: string; sendAs: string };
+type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""} };
 type Filter = { name: string; kind: string; count: number; options: string[] };
 type Config = {
   list: { path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean };
@@ -375,7 +655,7 @@ type Config = {
   filters: Filter[];
   get: { path: string; param: string; fields: string[] } | null;
   create: { path: string; fields: Field[] } | null;
-  update: { path: string; method: string; idField: string; fields: Field[] } | null;
+  update: { path: string; method: string; idField: string; fields: Field[]${hasChildren ? "; children?: { path: string; param: string; array: boolean; fields: { name: string; key: string }[] }[]" : ""} } | null;
   remove: { path: string; param: string } | null;
   batch: { path: string; param: string; separator: string } | null;
 };
@@ -413,7 +693,8 @@ async function describeFailure(response: Response): Promise<string> {
   const text = await response.text().catch(() => "");
   return \`HTTP \${response.status}：\${text.slice(0, 200)}\`;
 }
-
+${nested ? `
+${NESTED_BODY_HELPERS_SOURCE}` : ""}
 export default function Page() {
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -502,7 +783,16 @@ ${hasWrite ? `
     }
   }
 ` : ""}
-${hasForm ? `
+${hasForm ? (nested ? `
+  function buildBody(fields: { name: string; kind: string; sendAs: string; path?: (string | number)[] }[], values: Record<string, string>): Record<string, unknown> | null {
+    const result = buildRequestBody(fields, values);
+    if ("error" in result) {
+      setMessage(result.error);
+      return null;
+    }
+    return result.body;
+  }
+` : `
   function buildBody(fields: { name: string; kind: string; sendAs: string }[], values: Record<string, string>): Record<string, unknown> | null {
     const body: Record<string, unknown> = {};
     for (const field of fields) {
@@ -531,7 +821,7 @@ ${hasForm ? `
     }
     return body;
   }
-` : ""}
+`) : ""}
 ${hasCreate ? `
   async function submitCreate() {
     if (form === null || !CONFIG.create) return;
@@ -556,10 +846,28 @@ ${hasEdit ? `
       const body = (await response.json()) as { data?: Row };
       const values: Record<string, string> = {};
       for (const field of CONFIG.update.fields) {
-        const value = body.data?.[field.name];
+        const value = ${nested ? "field.path ? valueAtPath(body.data, field.path) : body.data?.[field.name]" : "body.data?.[field.name]"};
         values[field.name] = field.kind === "datetime" ? toLocalInput(value) : value === null || value === undefined ? "" : String(value);
       }
-      setMessage(null);
+${hasChildren ? `      // 子表读取回填：参数值是行主键；数组响应只取 [0]；读取失败/为空 → 该叶子保持空（可手工填）。
+      for (const child of CONFIG.update.children ?? []) {
+        try {
+          const childResponse = await fetch(\`\${child.path}?\${child.param}=\${encodeURIComponent(String(id))}\`, { headers: { accept: "application/json", ...HEADERS } });
+          if (!childResponse.ok) continue;
+          const childBody = (await childResponse.json()) as { data?: unknown };
+          const record = (child.array ? (Array.isArray(childBody.data) ? childBody.data[0] : undefined) : childBody.data) as Row | null | undefined;
+          if (!record) continue;
+          for (const leaf of child.fields) {
+            const value = record[leaf.key];
+            if (value === null || value === undefined) continue;
+            const kind = CONFIG.update.fields.find((entry) => entry.name === leaf.name)?.kind;
+            values[leaf.name] = kind === "datetime" ? toLocalInput(value) : String(value);
+          }
+        } catch {
+          // 子表读取失败：这些叶子保持空，用户可手工填写
+        }
+      }
+` : ""}      setMessage(null);
       setForm({ mode: "edit", id, values });
     } catch (caught) {
       setMessage(String(caught instanceof Error ? caught.message : caught));

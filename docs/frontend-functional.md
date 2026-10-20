@@ -26,3 +26,15 @@
 ## 批量删除（有 Spec 列表绑定时）
 
 批量删除操作 = 有列表绑定（`kind: "list"`，如 `comma_list_to_in_list`）的 DELETE；参数名取列表绑定的 `source_path`，分隔符取绑定的 `separator`。渲染行首复选框（`data-action="select-row"`）和“批量删除”按钮（`data-action="batch-delete"`）：未选中时禁用，确认后用分隔符拼接选中行主键调用 DELETE，成功后刷新并清空选择。需要会话头时同写操作规则（架构 `frontend.request_headers` 显式给值）。没有该操作 → 不渲染并记 `G3-functional-batch-delete-missing`。
+
+## 主子表嵌套请求体（表单字段）
+
+Spec 的 body 参数可以是 array/object（如 `demo03courses`、`demo03grade`），而数据库契约把它们绑定到展平路径叶子（`demo03courses[0].name`、`demo03grade.teacher`）。表单据此渲染**叶子输入**（标签用路径），不渲染整个 array/object：
+
+- 路径规则与后端路由一致：`[n]` 是数组下标，其余是对象键；提交时按路径还原嵌套请求体（`{"demo03courses":[{"name":..,"score":..}],"demo03grade":{"name":..,"teacher":..}}`）。叶子类型沿用现有推断：日期转换绑定 → `datetime`；Spec 示例值是数字 → `number`；长文本 → `textarea`；其余按文本发送（示例值是字符串 `"90"` 就发字符串）。每个字段仍必填。
+- 页面只在存在嵌套叶子时内联 `setAtPath` / `valueAtPath` / `buildRequestBody`（源码常量 `NESTED_BODY_HELPERS_SOURCE`，纯函数，测试与验证脚本去掉类型后执行同一份）；单表页面（字段无 `[ ]` 或 `.`）生成物与未支持嵌套前逐字节相同。
+- **修改（update）**：路由要求 body 里还有子表标识（如 `demo03courses[0].id`、`.studentId`、`demo03grade.id`）。这些值只能来自子表读取操作；当 Spec 里没有可用的子表读取路由（数据库绑定不完整、被生成器拒绝）时页面拿不到，**不编造**：修改表单把所有嵌套叶子列为必填输入，标签注明“需手工提供，Spec 未采集到子表读取”，并记缺口 `G3-functional-update-child-ids-manual`。将来若有子表读取路由，应用它回填（当前未实现）。
+
+## 多个读操作与子表读取回填
+- 主表对象读：单对象读候选先排除“子表读取”（读的表+参数列 = create 里以主 INSERT 生成键填充的外键列），再取与列表字段重合数唯一最高者；并列不猜，记 `G3-functional-get-ambiguous`，修改/删除/批删不渲染。
+- 修改表单的嵌套叶子：若存在子表读取（同上外键证据，父表 = 主表读取的表），编辑时用行主键调用它回填，返回字段按数据库列对应到叶子；数组响应只取 `[0]`，失败/空数组/缺字段则该叶子留空、标签保持“需手工提供”。无外键证据则不回填（`G3-functional-update-child-ids-manual`），有则记 `G3-functional-update-child-backfill`。

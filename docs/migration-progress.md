@@ -511,3 +511,24 @@ $ npm test
 - 验证：`npm test` 118 tests / 117 pass / 0 fail / 1 skip（新增 `tests/internal-read.test.mjs` 6 项，含多 INSERT 黄金文件 `fixtures/golden/multi-insert-route.ts`，由 HEAD 代码生成）；变异：分别去掉 result_assembly、响应映射、后续绑定三项引用检查，各使对应 1 个测试失败，已恢复。
 - 真实验证（Run-118 Spec -> `_codegen-trial/out-demo03-118-up`，本机 MySQL 8.4 库 `d03up`，端口 3979）：create 返回 `data:122`；用采集的 update 请求体（id/子表 id 换成新建行 122/32/19）PUT -> `{"code":0,"msg":"","data":true}`，学生/课程/班级行按请求更新，update_time 为服务器时间，受保护的学生 52、课程 31、班级 18 未变；GET get?id=122 回读与更新一致。
 - 已知局限：updater 写入的是请求体 `demo03courses[0].updater`（采集值 142），而不是会话头 9001——这是 Spec 的绑定（`body demo03courses[0].updater`），生成器照做；是否应绑会话用户属 spec-analyzer 范围。受保护的课程 31/班级 18 是为验证在本机库手工插入的行。服务与 mysqld 已按 pid 停止，`d03up` 保留在 `_localdb`。
+
+---
+
+# 功能性页面：主子表嵌套请求体表单（2026-10-20，编码者 Claude Sonnet 5.5，自报，未核实；governance-lite：本地 npm test + 一次回归，无独立审计）
+
+- 起因：demo03 Run-118 页面把 `demo03courses`/`demo03grade`（Spec body 里的 array/object 参数）渲染成两个字符串文本框，提交形状与 create 路由（按段取 `demo03courses[0].name` 等）不符，页面无法新增主子表数据。
+- 改动（仅 `src/adapters/nextjs-mysql/emit-functional-page.mjs`）：表单字段派生时，若 body 参数在数据库契约里有展平路径绑定（`name[`/`name.` 前缀），改为按展平路径渲染叶子输入（标签用路径，字段带 `path` 段数组：`[n]` 是数组下标，其余对象键，规则同 `emit-route.mjs` 的 `bodyRef`）；叶子 kind 沿用现有推断（日期转换绑定→datetime，示例值是数字→number，长文本→textarea，其余 text）。仅当存在嵌套叶子时才把 `setAtPath`/`valueAtPath`/`buildRequestBody`（导出常量 `NESTED_BODY_HELPERS_SOURCE`，纯函数，可测）内联进页面；单表页面不含这些代码。头守卫与写路由语义未改。
+- 修改（update）：Spec 里没有可用的子表读取路由（`demo03-course/list-by-student-id`、`demo03-grade/get-by-student-id` 的 `database_binding_complete=false`，被生成器拒绝），子表 id/studentId 无从回填；页面不编造，把所有嵌套叶子列为必填输入，标签注明“需手工提供，Spec 未采集到子表读取”，并记缺口 `G3-functional-update-child-ids-manual`。主键仍取扁平 `id`（嵌套的 `.id` 不会被误当主键）。
+- 验证：`npm test` 124 tests / 123 pass / 0 fail / 1 skip（新增 `tests/functional-page-nested.test.mjs` 6 项，夹具 `tests/fixtures/functional-nested-fixture.mjs`，黄金文件 `tests/fixtures/golden/functional-page-flat.tsx` 由 HEAD 代码生成）；变异：去掉数组下标处理（`[]`→`{}`）、去掉对象键拆分（不按 `.` 拆）、构造时不用 path，各使对应测试失败，已恢复。demo01 Run-117 Spec 改动前后 `page.tsx` 逐字节相同（`cmp`）。
+- 真实验证（Run-118 Spec -> `_codegen-trial/out-demo03-118-v3`，`npm install && npm run build` 通过；本机 MySQL 8.4 库 `d118x`，端口 3980）：用页面内联的同一 `buildRequestBody` 与页面 CONFIG 构造请求体 POST create -> `{"code":0,"data":147}`，学生/课程/班级各新增 1 行且 student_id 一致，creator=9001；用 update 字段构造含手工子表 id（131/113/studentId 147）的请求体 PUT -> `data:true`，三表行已更新。服务与 mysqld 已按 pid 停止，`d118x` 保留在 `_localdb`。
+- 局限：浏览器内真实点击未由本次验证（由使用者做）；create 的 `courses[0].score` 示例是字符串 "90"，故为文本框并发字符串（忠实于采集）；update 里所有嵌套叶子都需手工填，填错的子表 id 按路由原样定位/写入；多子表行（`[1]`…）页面只渲染 Spec 绑定到的下标（目前只有 `[0]`）。
+
+---
+
+# 功能性页面：多个读操作时的主表对象读选择 + 子表读取回填修改表单（2026-10-20，编码者 Claude Sonnet 5.5，自报，未核实；governance-lite）
+
+- 根因（已复现）：Spec 新增两个子表读取后，单对象读候选有 2 个（`get?id`、`grade/get-by-student-id`），旧代码取 `apis.find` 的第一个，抢到了子表读取；其参数绑定列 `student_id` 不在列表字段里 → `pkField=null` → 修改/删除/批删控件全部取消（v4 缺口 `G3-functional-update/delete/batch-delete-missing`）。
+- 改动（仅 `src/adapters/nextjs-mysql/emit-functional-page.mjs`）：(1) 主表对象读 = 先按外键证据排除子表读取（读的表+参数列恰是 create 里以主 INSERT 生成键 `last_insert_id_of_statement` 填充的外键列），再按“返回字段与列表字段的重合数”取唯一最高；并列最高不猜，记 `G3-functional-get-ambiguous`，修改/删除/批删不渲染。(2) 子表回填：update 叶子按其占位符在 UPDATE/SELECT 的 `列 = :占位符` 定位到子表（同一参数下取叶子落点最多的唯一表），子表读取 = 读该表、参数列为上述外键列且父表是主表的读操作；参数值取行主键，返回字段按数据库列对应到叶子；数组响应取 `[0]`，读取失败/空数组时叶子留空仍可手工填。无外键证据则不回填、回退“需手工提供”；记 `G3-functional-update-child-backfill`（推导而非 DDL 外键，只回填第 1 行）。
+- 验证：`npm test` 130 tests / 129 pass / 0 fail / 1 skip（新增 `tests/functional-page-children.test.mjs` 6 项，夹具 `tests/fixtures/functional-children-fixture.mjs`）；变异：去掉“唯一最高”、去掉“排除子表读”各使测试失败，已恢复。demo01 Run-117 Spec 改动前后整个包 `diff -r` 仅 package_id/时间戳不同，`page.tsx` 逐字节相同。
+- 真实验证（Run-118 Spec -> `_codegen-trial/out-demo03-118-v5`）：edit/delete/batch-delete 控件在，缺口无 `*-update/delete/batch-delete-missing`；`npm install && npm run build` 通过；本机库 `d118y`（端口 3981，服务与 mysqld 已按 pid 停）两个子表读取 `studentId=146` 响应与采集 capture 一致（`deleted` 除外，见局限），不存在的 studentId 返回 `data:[]`。
+- 局限：浏览器点击回填未由本次验证；本机库 BIT(1) 列 `deleted` 经 mysql2 序列化成 `{"type":"Buffer","data":[0]}`，采集是 `false`（既有响应映射 identity 问题，非本次引入，未改）；子表回填只支持下标 `[0]`；回填依赖 create 的外键推导证据。
