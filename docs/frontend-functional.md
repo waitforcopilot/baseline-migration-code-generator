@@ -38,3 +38,11 @@ Spec 的 body 参数可以是 array/object（如 `demo03courses`、`demo03grade`
 ## 多个读操作与子表读取回填
 - 主表对象读：单对象读候选先排除“子表读取”（读的表+参数列 = create 里以主 INSERT 生成键填充的外键列），再取与列表字段重合数唯一最高者；并列不猜，记 `G3-functional-get-ambiguous`，修改/删除/批删不渲染。
 - 修改表单的嵌套叶子：若存在子表读取（同上外键证据，父表 = 主表读取的表），编辑时用行主键调用它回填，返回字段按数据库列对应到叶子；数组响应只取 `[0]`，失败/空数组/缺字段则该叶子留空、标签保持“需手工提供”。无外键证据则不回填（`G3-functional-update-child-ids-manual`），有则记 `G3-functional-update-child-backfill`。
+
+## 无分页列表（响应 data 是裸数组，如树表）
+
+- 驱动选择：先找“只有 pageNo+pageSize 形状”的分页列表（行为不变）；没有时，退而用**无参数的列表读**（GET、没有任何 query 参数、响应 `data_path=data` 且 `payload_kind=array`、`response_mappings` 里有 `data[].<字段>`）。两种都找不到才拒绝（`G3-frontend-not-generated`）。多个无参数数组读并列（取同路径带过滤形状最多者）仍并列时不猜，拒绝。
+- 列 = `data[].<字段>`；页面不渲染翻页控件、总数，不发 pageNo/pageSize；`CONFIG.list` 只有 `path`。
+- 过滤：同路径、同方法的其它已生成数组读形状，沿用“一次一个条件、提交的参数名集合必须与某个已生成形状完全一致”；重置 = 清条件并重新加载无参数形状。新增/修改/删除/批量删除的派生规则不变（无批量删除操作 → 不渲染并记缺口）。
+- 树结构不做树形渲染：朴素扁平表格，父级引用列只是普通一列；缺口 `G3-functional-flat-list-for-tree` 说明这一点。
+- 分页页面（demo01/demo03）的生成物与此前逐字节相同；测试见 `tests/functional-page-flat-list.test.mjs`。

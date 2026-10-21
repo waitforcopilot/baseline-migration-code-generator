@@ -4,6 +4,7 @@
  * 目标是**功能交互齐全**，不求页面效果还原：页面由已生成的后端操作（API 契约 + 数据库契约）直接派生，
  * 不依赖视觉组件 Spec 的列绑定。派生规则全部来自 Spec，不写死表名/字段名/目标：
  *   - 列表：已生成的、只有 pageNo+pageSize 形状的分页操作；列 = 该操作 response_mappings 的 data.list[].<字段>。
+ *     没有分页列表时，退而用“无参数、响应 data 为数组”的无分页列表读（列 = data[].<字段>）：不渲染翻页控件与总数。
  *   - 查询：其它已生成分页形状的 query 参数；提交时的参数名集合必须与某个已生成形状**完全一致**，
  *     否则不发请求（不发出生成路由会 501 的形状）。重置 = 清条件并重新加载无过滤形状。
  *   - 新增/修改/删除/批量删除：由已生成的 create(POST)/get(GET 单对象)/update(PUT)/delete(DELETE) 操作派生；
@@ -96,11 +97,13 @@ function responseFieldsOf(dbOperation, array) {
   return fields;
 }
 
-function dataListFields(dbOperation) {
+/** 列表行字段：分页列表是 data.list[].<f>；无分页列表（data 是裸数组）是 data[].<f>。 */
+function dataListFields(dbOperation, paged = true) {
   const seen = new Set();
   const fields = [];
+  const re = paged ? /^data\.list\[\]\.([^.[\]]+)$/ : /^data\[\]\.([^.[\]]+)$/;
   for (const mapping of dbOperation?.response_mappings ?? []) {
-    const match = /^data\.list\[\]\.([^.[\]]+)$/.exec(mapping.target_json_path);
+    const match = re.exec(mapping.target_json_path);
     if (!match || seen.has(match[1])) continue;
     seen.add(match[1]);
     fields.push({ field: match[1], column: String(mapping.source_alias ?? mapping.source_column).toLowerCase(), transform: mapping.transform });
@@ -200,22 +203,50 @@ export function emitFunctionalPage({
       db.get(api.operation_id)?.response_envelope?.data_path === "data.list",
   );
   const pagingNames = (api) => queryParams(api).filter((parameter) => parameter.behavior === "pagination_page" || parameter.behavior === "pagination_size").map((parameter) => parameter.name);
-  const unfiltered = listCandidates.find((api) => shapeOf(api).length === pagingNames(api).length);
+  let unfiltered = listCandidates.find((api) => shapeOf(api).length === pagingNames(api).length);
+  let paged = true;
+  // 无分页列表：GET、没有任何 query 参数、响应 data 是数组（payload_kind=array 且 data_path=data）。
+  const isFlatArrayRead = (api) =>
+    api.method === "GET" &&
+    !queryParams(api).some((parameter) => parameter.behavior === "pagination_page" || parameter.behavior === "pagination_size") &&
+    db.get(api.operation_id)?.response_envelope?.payload_kind === "array" &&
+    db.get(api.operation_id)?.response_envelope?.data_path === "data";
+  const flatSiblings = (api) => apis.filter((other) => isFlatArrayRead(other) && other.path_template === api.path_template && other.method === api.method);
+  if (!unfiltered) {
+    const flatCandidates = apis.filter((api) => isFlatArrayRead(api) && queryParams(api).length === 0 && dataListFields(db.get(api.operation_id), false).length > 0);
+    // 多个无参数数组读（不同路径）时，取同路径带过滤形状最多者；仍并列 → 不猜，拒绝。
+    const best = Math.max(-1, ...flatCandidates.map((api) => flatSiblings(api).length));
+    const top = flatCandidates.filter((api) => flatSiblings(api).length === best);
+    if (top.length > 1) {
+      return {
+        source: null,
+        deviations,
+        driving_operation: null,
+        refusal: `有 ${top.length} 个无参数的数组列表读（${top.map((api) => api.path_template).join(", ")}）并列，无法唯一确定页面的列表来源；不猜，不生成页面。`,
+      };
+    }
+    if (top.length === 1) {
+      unfiltered = top[0];
+      paged = false;
+    }
+  }
   if (!unfiltered) {
     return {
       source: null,
       deviations,
       driving_operation: null,
-      refusal: "功能性页面需要一个已生成的无过滤分页列表操作（只有 pageNo+pageSize 形状），但没有找到；不生成页面。",
+      refusal: "功能性页面需要一个已生成的无过滤分页列表操作（只有 pageNo+pageSize 形状），或一个无分页列表操作（无参数、响应 data 为数组），但都没有找到；不生成页面。",
     };
   }
   const listDb = db.get(unfiltered.operation_id);
-  const pageParam = queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_page").name;
-  const sizeParam = queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_size").name;
-  const pageSize = Number(exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === sizeParam)) ?? 20);
-  const firstPage = Number(unfiltered.request.parameters.find((parameter) => parameter.name === pageParam)?.pagination_base ?? exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === pageParam)) ?? 1);
-  const sameRoute = listCandidates.filter((api) => api.path_template === unfiltered.path_template && api.method === unfiltered.method);
-  const hasTotal = Boolean(listDb?.pagination?.total_source);
+  const pageParam = paged ? queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_page").name : null;
+  const sizeParam = paged ? queryParams(unfiltered).find((parameter) => parameter.behavior === "pagination_size").name : null;
+  const pageSize = paged ? Number(exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === sizeParam)) ?? 20) : null;
+  const firstPage = paged ? Number(unfiltered.request.parameters.find((parameter) => parameter.name === pageParam)?.pagination_base ?? exampleOf(queryParams(unfiltered).find((parameter) => parameter.name === pageParam)) ?? 1) : null;
+  const sameRoute = paged
+    ? listCandidates.filter((api) => api.path_template === unfiltered.path_template && api.method === unfiltered.method)
+    : flatSiblings(unfiltered);
+  const hasTotal = paged && Boolean(listDb?.pagination?.total_source);
 
   // 驱动列表操作绑定了会话来源：页面不能提供会话用户 → 拒绝（同视觉模式）
   const sessionBound = (dbOperation) => (dbOperation?.parameter_bindings ?? []).some((binding) => binding.source === "session");
@@ -229,9 +260,18 @@ export function emitFunctionalPage({
   }
 
   // ---- 2. 列 ----
-  const fields = dataListFields(listDb);
+  const fields = dataListFields(listDb, paged);
   if (fields.length === 0) {
-    return { source: null, deviations, driving_operation: unfiltered.operation_id, refusal: "列表操作的 response_mappings 里没有任何 data.list[].<字段>，无法派生表格列；不生成页面。" };
+    return { source: null, deviations, driving_operation: unfiltered.operation_id, refusal: `列表操作的 response_mappings 里没有任何 ${paged ? "data.list[]" : "data[]"}.<字段>，无法派生表格列；不生成页面。` };
+  }
+  if (!paged) {
+    gap(
+      "G3-functional-flat-list-for-tree",
+      "无分页列表（可能是树表）",
+      "采集到的列表读没有分页参数，响应 data 是裸数组（可能是树表：元素带父级引用列）；页面按扁平列表展示，不还原树形层级，不渲染翻页控件与总数。",
+      "页面没有树形缩进/展开，也没有分页；父级引用只是普通一列。",
+      "项目组架构（页面形态）/ spec-analyzer（补证树结构）",
+    );
   }
   const headerTexts = observedHeaderTexts(componentsSpec, fields.length);
   gap(
@@ -546,7 +586,7 @@ export function emitFunctionalPage({
     routePath,
     headers: requestHeaders,
     sessionHeader: anyWrite && sessionName ? { name: sessionName, value: sessionValue } : null,
-    list: { path: unfiltered.path_template, pageParam, sizeParam, pageSize, firstPage, hasTotal },
+    list: paged ? { path: unfiltered.path_template, pageParam, sizeParam, pageSize, firstPage, hasTotal } : { path: unfiltered.path_template },
     columns,
     pkField: pkListField,
     shapes: shapes.map((entry) => [...entry].sort()),
@@ -557,7 +597,7 @@ export function emitFunctionalPage({
     remove: remove && { path: remove.api.path_template, param: remove.param },
     batch: batch && { path: batch.api.path_template, param: batch.param, separator: batch.separator },
   };
-  const controls = ["search", "reset", "page-prev", "page-next", "page-input"];
+  const controls = paged ? ["search", "reset", "page-prev", "page-next", "page-input"] : ["search", "reset"];
   if (config.create) controls.push("create", "create-submit");
   if (config.update) controls.push("edit", "edit-submit");
   if (config.remove) controls.push("delete");
@@ -567,7 +607,7 @@ export function emitFunctionalPage({
     source: renderSource(config),
     deviations,
     driving_operation: unfiltered.operation_id,
-    data_endpoint: `${unfiltered.path_template}?${pageParam}=${firstPage}&${sizeParam}=${pageSize}`,
+    data_endpoint: paged ? `${unfiltered.path_template}?${pageParam}=${firstPage}&${sizeParam}=${pageSize}` : unfiltered.path_template,
     request_headers: requestHeaders,
     controls,
     config,
@@ -639,6 +679,7 @@ function renderSource(config) {
   const hasDelete = Boolean(config.remove);
   const hasBatch = Boolean(config.batch);
   const hasWrite = hasForm || hasDelete || hasBatch;
+  const paged = config.list.pageParam !== undefined;
   return `"use client";
 // GENERATED from this run's Spec package by @baseline/code-generator（frontend.mode = functional）。
 // 功能性页面：由已生成的后端操作派生，不求页面效果还原。不要手改 —— 需要修改请改 Spec/架构输入并重新生成。
@@ -648,7 +689,7 @@ type Row = Record<string, unknown>;
 type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""} };
 type Filter = { name: string; kind: string; count: number; options: string[] };
 type Config = {
-  list: { path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean };
+  list: ${paged ? "{ path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean }" : "{ path: string }"};
   columns: { field: string; label: string; kind: string }[];
   pkField: string | null;
   shapes: string[][];
@@ -697,29 +738,30 @@ ${nested ? `
 ${NESTED_BODY_HELPERS_SOURCE}` : ""}
 export default function Page() {
   const [rows, setRows] = useState<Row[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
+${paged ? `  const [total, setTotal] = useState<number | null>(null);
   const [page, setPage] = useState<number>(CONFIG.list.firstPage);
-  const [draft, setDraft] = useState<Record<string, string[]>>({});
+` : ""}  const [draft, setDraft] = useState<Record<string, string[]>>({});
   const [applied, setApplied] = useState<Record<string, string[]>>({});
   const [message, setMessage] = useState<string | null>(null);
 ${hasForm ? `  const [form, setForm] = useState<{ mode: "create" | "edit"; id?: unknown; values: Record<string, string> } | null>(null);` : ""}
 ${hasBatch ? `  const [selected, setSelected] = useState<string[]>([]);` : ""}
 
-  const load = useCallback(async (targetPage: number, filters: Record<string, string[]>) => {
+  const load = useCallback(async (${paged ? "targetPage: number, " : ""}filters: Record<string, string[]>) => {
     const params = new URLSearchParams();
-    params.set(CONFIG.list.pageParam, String(targetPage));
+${paged ? `    params.set(CONFIG.list.pageParam, String(targetPage));
     params.set(CONFIG.list.sizeParam, String(CONFIG.list.pageSize));
-    for (const [name, values] of Object.entries(filters)) for (const value of values) params.append(name, value);
+` : ""}    for (const [name, values] of Object.entries(filters)) for (const value of values) params.append(name, value);
     try {
-      const response = await fetch(\`\${CONFIG.list.path}?\${params.toString()}\`, { headers: { accept: "application/json", ...HEADERS } });
+      const response = await fetch(${paged ? "\`\${CONFIG.list.path}?\${params.toString()}\`" : "`${CONFIG.list.path}${params.size > 0 ? `?${params.toString()}` : \"\"}`"}, { headers: { accept: "application/json", ...HEADERS } });
       if (!response.ok) {
         setMessage(await describeFailure(response));
         setRows([]);
         return;
       }
-      const body = (await response.json()) as { data?: { list?: Row[]; total?: number } };
+${paged ? `      const body = (await response.json()) as { data?: { list?: Row[]; total?: number } };
       setRows(body.data?.list ?? []);
-      setTotal(typeof body.data?.total === "number" ? body.data.total : null);
+      setTotal(typeof body.data?.total === "number" ? body.data.total : null);` : `      const body = (await response.json()) as { data?: Row[] };
+      setRows(Array.isArray(body.data) ? body.data : []);`}
       setMessage(null);
     } catch (caught) {
       setMessage(String(caught instanceof Error ? caught.message : caught));
@@ -728,10 +770,10 @@ ${hasBatch ? `  const [selected, setSelected] = useState<string[]>([]);` : ""}
   }, []);
 
   useEffect(() => {
-    void load(page, applied);
-  }, [load, page, applied]);
+    void load(${paged ? "page, " : ""}applied);
+  }, [load, ${paged ? "page, " : ""}applied]);
 
-  const reload = () => load(page, applied);
+  const reload = () => load(${paged ? "page, " : ""}applied);
 
   /** 查询：参数名集合必须与某个已生成形状完全一致，否则不发请求。 */
   function search() {
@@ -751,19 +793,19 @@ ${hasBatch ? `  const [selected, setSelected] = useState<string[]>([]);` : ""}
       return;
     }
     setMessage(null);
-    setPage(CONFIG.list.firstPage);
-    setApplied(filled);
+${paged ? `    setPage(CONFIG.list.firstPage);
+` : ""}    setApplied(filled);
   }
 
   function reset() {
     setDraft({});
     setApplied({});
     setMessage(null);
-    setPage(CONFIG.list.firstPage);
-  }
-
+${paged ? `    setPage(CONFIG.list.firstPage);
+` : ""}  }
+${paged ? `
   const lastPage = total === null ? null : Math.max(CONFIG.list.firstPage, CONFIG.list.firstPage + Math.ceil(total / CONFIG.list.pageSize) - 1);
-${hasWrite ? `
+` : ""}${hasWrite ? `
   async function write(method: string, url: string, body?: unknown): Promise<boolean> {
     try {
       const response = await fetch(url, {
@@ -983,13 +1025,13 @@ ${hasDelete ? `                <button type="button" data-testid="delete" data-a
           ))}
         </tbody>
       </table>
-      <div data-testid="pager">
+${paged ? `      <div data-testid="pager">
         <button type="button" data-testid="page-prev" data-action="page-prev" disabled={page <= CONFIG.list.firstPage} onClick={() => setPage(page - 1)}>上一页</button>
         <input data-testid="page-input" type="number" min={CONFIG.list.firstPage} value={page} onChange={(event) => { const next = Number(event.target.value); if (Number.isInteger(next) && next >= CONFIG.list.firstPage) setPage(next); }} />
         <button type="button" data-testid="page-next" data-action="page-next" disabled={lastPage !== null ? page >= lastPage : rows.length < CONFIG.list.pageSize} onClick={() => setPage(page + 1)}>下一页</button>
         <span data-testid="total">{total === null ? "" : \`共 \${total} 条\`}</span>
       </div>
-    </main>
+` : ""}    </main>
   );
 }
 `;

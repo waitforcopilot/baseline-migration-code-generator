@@ -538,3 +538,10 @@ $ npm test
 - 根因：INSERT/UPDATE 前、WHERE 与写语句绑定同一组值的 SELECT（demo02 的 `parent_id=? AND name=?`）是重名检查，采集观察到"没命中"后继续写；旧守卫按 update/delete 的目标键读取处理（没命中 → 501），create 永远 501，update 因同样的重名读取也 501。get/delete 本身没问题（replay 里它们 501 只因为 id=97 从未被 create 建出）。
 - 修复（`emit-route.mjs`）：`isDuplicateCheckRead` 由 Spec 结构判定（WHERE 只有 `列=:占位符/数字` 合取项；至少一个非 header 占位符与写语句写入同表同列且同绑定来源；其余占位符须是写语句 WHERE 里已有的条件；无聚合）。命中 → 501 "duplicate response not observed"，没命中 → 继续写。仅 INSERT 的操作里判定不了方向的前置读 → 拒绝生成；含 UPDATE/DELETE 的操作其余前置读沿用原 absence 守卫。
 - 验证：`tests/duplicate-check.test.mjs` 6 个用例；3 个变异（方向反转、去掉同绑定来源条件、去掉同列条件）均使测试失败后恢复；npm test 136 个：135 pass、1 skip、0 fail。demo02-17 Spec 重新生成 out-demo02-17-v2 并回放 6 个请求：状态全 200，create 96/97、update/delete data=true 与采集一致，get 仅 createTime 不同；种子 10 行未被改动；重名 create 返回 501。
+
+## 功能性页面支持无分页列表（2026-10-21，编码者 Claude Sonnet 5.5，自报，未核实；未提交）
+
+- 根因：demo02 的 list 没有分页参数、响应 data 是数组，旧代码只认“pageNo+pageSize + data.list”的驱动，页面被阻断（`G3-frontend-not-generated`）。
+- 改动（`src/adapters/nextjs-mysql/emit-functional-page.mjs`）：没有分页驱动时，退用无参数数组列表读（列 = `data[].<字段>`）；页面按 `paged` 开关生成取数/翻页/总数代码，无分页时不渲染；过滤形状与重置沿用原规则；缺口 `G3-functional-flat-list-for-tree`。两种驱动都没有（或无参数数组读并列）仍拒绝。
+- 验证：新增 `tests/functional-page-flat-list.test.mjs` 5 项；变异（无分页当分页、去掉形状一致校验、无分页分支不置 paged=false）均使测试失败后恢复；npm test 141 个：140 pass、1 skip、0 fail；demo01-120、demo03-118 重新生成，`project/src` 与 out-demo01-120-fn、out-demo03-118-v7 `diff -r` 无差异。demo02 Run-119 Spec -> `_codegen-trial/out-demo02-119-fe2`：`npm install && npm run build` 通过；page.tsx 含 search/reset/create/edit/delete，无 pager；本机库 d02p（端口 3984，服务已按 pid 停；mysqld 为既有进程，未动）页面返回 200，按 CONFIG 路径请求 list（无参数）、`parentId=0`、`name=11`、`createTime` 均 200，`name+parentId` 组合 501。
+- 局限：浏览器点击未由本次验证；树表只做扁平展示；无分页列表的 CONFIG 不含总数/页码。
