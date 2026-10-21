@@ -4,6 +4,8 @@
 
 在已安装 Skill 的 Agent 中输入：`$clone-website <目标网站 URL>`。由同一个 `clone-website` Skill 依次调用 collector → spec-analyzer → code-generator，自动准备已有信息能够确定的输入并传递产物；仅对缺失的业务范围、访问授权或项目组架构等必要信息提问。
 
+Skill 有两种模式：`collector-only`（只要求采集/运行 collector 时，只执行 collector 并验证证据包，到 `collector_run_complete`/`collector_run_blocked`/`collector_run_needs_input` 即停止，不创建 architecture 输入、不调用 spec-analyzer 或 code-generator）和 `full-chain`（collector 采集且 `verify-package` 通过后才进入下一阶段）。Run 根目录布局为 `inputs/`、`logs/`、`evidence/`（及 full-chain 的 `spec/`、`code/`）与 `执行结果.md`；日志和报告不得写入已 seal 的包目录。
+
 统一入口定义见 [clone-website Skill](skills/clone-website/SKILL.md)（该相对链接适用于三个仓库并列的 Baseline 工作区）。Skill 源文件统一维护在 code-generator 仓库，安装到宿主 Skill 目录后使用；本应用单独运行不依赖 Skill 或兄弟源码。下文 CLI 命令仍是本应用的独立入口，也是 Skill 调用的内部接口。
 
 验收分母是客户确认的核心业务功能清单；系统管理、登录、权限、角色、菜单、系统日志不计入该范围，必要运行依赖仍须处理。界面不要求 100% 高保真。Skill 不自动切换模型，不改变角色权限，也不将文件生成成功视为业务验收通过。实际支持范围及缺口以当前候选和本次验证为准。
@@ -15,7 +17,7 @@
 | 实现与复杂修复 | Claude Opus 5 |
 | 常规批量修复与补测 | Claude Sonnet 5 |
 | 冻结候选的正式执行 | Composer 2.5 |
-| 独立审计 | GPT-5.6 Sol High/Max |
+| 独立审计 | GPT-6.1 Sol |
 | 视觉第二复核 | Grok 4.6 |
 
 完整角色权限、模型身份核对、候选交接及本项目输入/输出要求见 [角色与模型策略](docs/role-model-policy.md)。该文件保存在本仓库内，单独搬移仍可使用。模型由宿主选择；本文不能自动切换或证明模型身份，未能确认时必须标明“未核实”。
