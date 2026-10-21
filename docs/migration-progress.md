@@ -532,3 +532,9 @@ $ npm test
 - 验证：`npm test` 130 tests / 129 pass / 0 fail / 1 skip（新增 `tests/functional-page-children.test.mjs` 6 项，夹具 `tests/fixtures/functional-children-fixture.mjs`）；变异：去掉“唯一最高”、去掉“排除子表读”各使测试失败，已恢复。demo01 Run-117 Spec 改动前后整个包 `diff -r` 仅 package_id/时间戳不同，`page.tsx` 逐字节相同。
 - 真实验证（Run-118 Spec -> `_codegen-trial/out-demo03-118-v5`）：edit/delete/batch-delete 控件在，缺口无 `*-update/delete/batch-delete-missing`；`npm install && npm run build` 通过；本机库 `d118y`（端口 3981，服务与 mysqld 已按 pid 停）两个子表读取 `studentId=146` 响应与采集 capture 一致（`deleted` 除外，见局限），不存在的 studentId 返回 `data:[]`。
 - 局限：浏览器点击回填未由本次验证；本机库 BIT(1) 列 `deleted` 经 mysql2 序列化成 `{"type":"Buffer","data":[0]}`，采集是 `false`（既有响应映射 identity 问题，非本次引入，未改）；子表回填只支持下标 `[0]`；回填依赖 create 的外键推导证据。
+
+## 写前读方向修正（重名检查，2026-10-21，未提交）
+
+- 根因：INSERT/UPDATE 前、WHERE 与写语句绑定同一组值的 SELECT（demo02 的 `parent_id=? AND name=?`）是重名检查，采集观察到"没命中"后继续写；旧守卫按 update/delete 的目标键读取处理（没命中 → 501），create 永远 501，update 因同样的重名读取也 501。get/delete 本身没问题（replay 里它们 501 只因为 id=97 从未被 create 建出）。
+- 修复（`emit-route.mjs`）：`isDuplicateCheckRead` 由 Spec 结构判定（WHERE 只有 `列=:占位符/数字` 合取项；至少一个非 header 占位符与写语句写入同表同列且同绑定来源；其余占位符须是写语句 WHERE 里已有的条件；无聚合）。命中 → 501 "duplicate response not observed"，没命中 → 继续写。仅 INSERT 的操作里判定不了方向的前置读 → 拒绝生成；含 UPDATE/DELETE 的操作其余前置读沿用原 absence 守卫。
+- 验证：`tests/duplicate-check.test.mjs` 6 个用例；3 个变异（方向反转、去掉同绑定来源条件、去掉同列条件）均使测试失败后恢复；npm test 136 个：135 pass、1 skip、0 fail。demo02-17 Spec 重新生成 out-demo02-17-v2 并回放 6 个请求：状态全 200，create 96/97、update/delete data=true 与采集一致，get 仅 createTime 不同；种子 10 行未被改动；重名 create 返回 501。

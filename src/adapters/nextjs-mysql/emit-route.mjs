@@ -325,6 +325,17 @@ export function refusalReasons(rawOperation, api = null, context = {}) {
       }
     }
   }
+  // 只有 INSERT 的操作：INSERT 前的读语句若不是可证明的重名/存在性检查，无法判定"没命中"该继续还是该拒绝，
+  // 不猜方向（旧的"没命中→501"对重名检查是反的），拒绝生成。含 UPDATE/DELETE 的操作沿用原守卫。
+  const hasInsert = statementsList.some((statement) => /^\s*(INSERT|REPLACE)\b/i.test(statement.parameterized_sql ?? ""));
+  const hasUpdateOrDelete = statementsList.some((statement) => /^\s*(UPDATE|DELETE)\b/i.test(statement.parameterized_sql ?? ""));
+  if (hasInsert && !hasUpdateOrDelete) {
+    for (const statement of statementsList.filter((entry) => !isWriteSql(entry) && entry.role === "read_before_write_role_unknown")) {
+      if (!isDuplicateCheckRead(operation, statement)) {
+        reasons.push(`INSERT 前的读语句 #${statement.order} 的方向判定不了：它不是 WHERE 与 INSERT 绑定同一组参数的重名/存在性检查，"没命中"是继续写还是拒绝 Spec 没有证据`);
+      }
+    }
+  }
   if ((operation.ambiguous_parameter_bindings ?? []).length > 0) {
     reasons.push("存在未消解的参数绑定歧义（ambiguous_parameter_bindings）");
   }
@@ -613,6 +624,63 @@ export function placeholderColumns(sql) {
   return result;
 }
 
+/** WHERE 子句拆成 AND 合取项 [{column, placeholder|null, literal|null}]；含 OR/函数/IN/LIKE 等任何解析不了的形态返回 null。 */
+function equalityConjuncts(sql) {
+  const where = /\bWHERE\s+(.*?)\s*;?\s*$/is.exec(sql);
+  if (!where) return null;
+  if (/\b(OR|JOIN|UNION|GROUP\s+BY|HAVING|LIMIT|ORDER\s+BY|SELECT|FOR\s+UPDATE)\b/i.test(where[1])) return null;
+  const conjuncts = [];
+  for (const part of where[1].replace(/[()]/g, " ").split(/\s+AND\s+/i)) {
+    const match = /^\s*`?(\w+)`?\s*=\s*(?::([A-Za-z_][A-Za-z0-9_]*)|(-?\d+))\s*$/.exec(part);
+    if (!match) return null;
+    conjuncts.push({ column: match[1].toLowerCase(), placeholder: match[2] ?? null, literal: match[3] ?? null });
+  }
+  return conjuncts;
+}
+
+/**
+ * 写之前的 SELECT 是否是"重名/存在性检查"：它的 WHERE 只由 `列 = :占位符` / `列 = 数字` 合取项组成，
+ * 且至少有一个非 header 来源的占位符正是同操作里 INSERT/UPDATE 把同一个值写进同一列的占位符（同表、同列、同一绑定来源），
+ * 其余占位符只能是写语句 WHERE 里本来就有的条件（如 tenant_id）。满足时：采集观察到的是"没命中"后继续写，
+ * 所以命中行才是 Spec 没观察的分支。返回 true/false；不满足一律 false（方向判定不了，由调用方决定拒绝或沿用原守卫）。
+ */
+export function isDuplicateCheckRead(operation, readStatement) {
+  const sql = readStatement.parameterized_sql ?? "";
+  const select = /^\s*SELECT\s+(.*?)\s+FROM\s+`?(\w+)`?\s+WHERE\s/is.exec(sql);
+  if (!select || /[()]/.test(select[1])) return false;
+  const conjuncts = equalityConjuncts(sql);
+  if (!conjuncts) return false;
+  const writes = (operation.statements ?? []).filter((entry) => /^\s*(INSERT|UPDATE)\b/i.test(entry.parameterized_sql ?? ""));
+  const sameBinding = (a, b) => a && b && a.source === b.source && a.source_path === b.source_path && (a.transform ?? null) === (b.transform ?? null);
+  const bindingOf = (order, placeholder) =>
+    (operation.parameter_bindings ?? []).find((binding) => binding.placeholder === placeholder && binding.statement_order === order);
+  let anchored = false;
+  for (const conjunct of conjuncts) {
+    if (conjunct.placeholder === null) continue;
+    const readBinding = bindingOf(readStatement.order, conjunct.placeholder);
+    let accepted = false;
+    for (const write of writes) {
+      const target = placeholderColumns(write.parameterized_sql).get(conjunct.placeholder);
+      if (target && target.table === select[2].toLowerCase() && target.column === conjunct.column && sameBinding(readBinding, bindingOf(write.order, conjunct.placeholder))) {
+        accepted = true;
+        // 只有 header 来源的占位符（如租户）不算"同一组数据"，不能单独撑起重名检查的判定。
+        if (readBinding.source !== "header") anchored = true;
+        break;
+      }
+      const writeWhere = equalityConjuncts(write.parameterized_sql);
+      if (
+        writeWhere?.some((entry) => entry.placeholder === conjunct.placeholder && entry.column === conjunct.column) &&
+        sameBinding(readBinding, bindingOf(write.order, conjunct.placeholder))
+      ) {
+        accepted = true;
+        break;
+      }
+    }
+    if (!accepted) return false;
+  }
+  return anchored;
+}
+
 /**
  * 每个 body 字段对应的列信息（来自写语句 + database-schema 的列声明）。
  * columnSchema: Map<"table.column", { data_type, not_null }>。
@@ -797,6 +865,19 @@ function pushAbsenceCheck(lines, rowsVariable, listVariable = null) {
 }
 
 /**
+ * 重名/存在性检查（isDuplicateCheckRead）：采集观察到的是"没命中"后继续写；命中行的响应没有观察，
+ * 不编造业务体：501 + 契约未观察，且不执行写语句。
+ */
+function pushDuplicateCheck(lines, rowsVariable) {
+  lines.push(`    if (${rowsVariable}.length > 0) {`);
+  lines.push(`      return Response.json(`);
+  lines.push(`        { error: "duplicate response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec observed this pre-write check matching no row; it has no observation of the response when a row matches" },`);
+  lines.push(`        { status: 501 },`);
+  lines.push(`      );`);
+  lines.push(`    }`);
+}
+
+/**
  * 生成一个 Route Handler 文件。
  * @returns {{ source: string, refused: Array }}
  */
@@ -967,7 +1048,8 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         readIndexByOrder.set(statement.order, index);
         if (hasWrite) {
           // 写之前的 SELECT（角色未证明）没有返回行时不执行写语句，也不假装成功。
-          pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null);
+          if (isDuplicateCheckRead(operation, statement)) pushDuplicateCheck(lines, `rows${index}`);
+          else pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null);
         }
       }
     }
