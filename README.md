@@ -17,7 +17,7 @@ Skill 有两种模式：`collector-only`（只要求采集/运行 collector 时�
 | 实现与复杂修复 | Claude Opus 5 |
 | 常规批量修复与补测 | Claude Sonnet 5 |
 | 冻结候选的正式执行 | Composer 2.5 |
-| 独立审计 | GPT-6.1 Sol |
+| 独立审计 | Grok 4.7（Cursor） |
 | 视觉第二复核 | Grok 4.6 |
 
 完整角色权限、模型身份核对、候选交接及本项目输入/输出要求见 [角色与模型策略](docs/role-model-policy.md)。该文件保存在本仓库内，单独搬移仍可使用。模型由宿主选择；本文不能自动切换或证明模型身份，未能确认时必须标明“未核实”。
