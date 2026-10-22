@@ -927,21 +927,22 @@ function helperSource(uses) {
  * 缺失行时的响应 Spec 没有观察（behavior_limits.no_absence_response_observed，NOT_PROVEN）。
  * 不编造"对象不存在"的业务体：返回 501 + 明确的"契约未观察"，与未观察请求形态的处理一致。
  */
-function pushAbsenceCheck(lines, rowsVariable, listVariable = null) {
+function pushAbsenceCheck(lines, rowsVariable, listVariable = null, inTransaction = false) {
+  const [open, close] = inTransaction ? ["new Rollback(Response.json(", "))"] : ["Response.json(", ")"];
   lines.push(`    if (${rowsVariable}.length === 0) {`);
-  lines.push(`      return Response.json(`);
+  lines.push(`      return ${open}`);
   lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec has no observation of the response when no row matches" },`);
   lines.push(`        { status: 501 },`);
-  lines.push(`      );`);
+  lines.push(`      ${close};`);
   lines.push(`    }`);
   if (listVariable) {
     // 列表参数：只有请求里的每个元素都对应到一行才继续。部分存在（部分不存在/已删）时目标行为没有观察，
     // 不做部分写：同样 501，且不执行写语句。
     lines.push(`    if (${rowsVariable}.length !== ${listVariable}.length) {`);
-    lines.push(`      return Response.json(`);
+    lines.push(`      return ${open}`);
     lines.push(`        { error: "absence response not observed", evidence_level: "NOT_PROVEN", reason: "only some of the requested rows match; the Spec has no observation of partial matches, so nothing is written" },`);
     lines.push(`        { status: 501 },`);
-    lines.push(`      );`);
+    lines.push(`      ${close};`);
     lines.push(`    }`);
   }
 }
@@ -949,13 +950,15 @@ function pushAbsenceCheck(lines, rowsVariable, listVariable = null) {
 /**
  * 重名/存在性检查（isDuplicateCheckRead）：采集观察到的是"没命中"后继续写；命中行的响应没有观察，
  * 不编造业务体：501 + 契约未观察，且不执行写语句。
+ * inTransaction：路由在 withTransaction 里时，501 以 Rollback 返回，由 withTransaction 先回滚、再释放连接。
  */
-function pushDuplicateCheck(lines, rowsVariable) {
+function pushDuplicateCheck(lines, rowsVariable, inTransaction = false) {
+  const [open, close] = inTransaction ? ["new Rollback(Response.json(", "))"] : ["Response.json(", ")"];
   lines.push(`    if (${rowsVariable}.length > 0) {`);
-  lines.push(`      return Response.json(`);
+  lines.push(`      return ${open}`);
   lines.push(`        { error: "duplicate response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec observed this pre-write check matching no row; it has no observation of the response when a row matches" },`);
   lines.push(`        { status: 501 },`);
-  lines.push(`      );`);
+  lines.push(`      ${close};`);
   lines.push(`    }`);
 }
 
@@ -968,6 +971,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
   const refused = [];
   const sessionUserHeader = session?.user_id?.source === "request_header" ? session.user_id.header : null;
   const uses = { clock: false, naive: false, epoch: false, list: false, nested: false };
+  let usesTransaction = false;
 
   for (const rawOperation of operations) {
     const reasons = refusalReasons(rawOperation, apiById.get(rawOperation.operation_id), { sessionUserHeader, columnSchema });
@@ -1144,6 +1148,20 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     uses.nested ||= ctx.uses.nested;
 
     const hasWrite = statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql));
+    // Spec 标 single_transaction 的写操作：本次命中的全部语句（写前读、条件语句、使用 insertId 的后续语句）
+    // 在同一连接的同一事务里执行。autocommit_each_statement 与没有 transaction 字段的操作保持逐条自动提交。
+    const inTransaction = hasWrite && operation.transaction?.mode === "single_transaction";
+    const transactionStart = lines.length;
+    const connArg = inTransaction ? [`      conn,`] : [];
+    // 结束一个操作的函数体：事务操作把语句与响应整体放进 withTransaction（成功 commit，抛错 rollback，501 以 Rollback 返回）。
+    const wrapTransaction = () => {
+      if (!inTransaction) return;
+      usesTransaction = true;
+      const block = lines.splice(transactionStart).map((line) => `  ${line}`);
+      lines.push(`    // 事务：Spec transaction.mode=single_transaction（${operation.transaction.evidence_level ?? "未给出"}）。同一连接、同一事务；成功 commit，抛错 rollback；`);
+      lines.push(`    // 语句中途失败时的回滚行为在目标系统中未观察（NOT_PROVEN）。`);
+      lines.push(`    return await withTransaction(async (conn) => {`, ...block, `    });`);
+    };
     for (const { statement, index, rendered } of renderedStatements) {
       const isWrite = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql);
       if (isWrite) {
@@ -1154,6 +1172,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         lines.push(`${pad}      ${sqlLiteral(rendered.sql)},`);
         lines.push(`${pad}      [${rendered.args.join(", ")}],`);
         lines.push(`${pad}      ${JSON.stringify(routeLabel)},`);
+        for (const arg of connArg) lines.push(`${pad}${arg}`);
         lines.push(`${pad}    );`);
         if (guard) lines.push(`    }`);
         writeIndexByOrder.set(statement.order, index);
@@ -1162,12 +1181,13 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         lines.push(`      ${sqlLiteral(rendered.sql)},`);
         lines.push(`      [${rendered.args.join(", ")}],`);
         lines.push(`      ${JSON.stringify(routeLabel)},`);
+        for (const arg of connArg) lines.push(arg);
         lines.push(`    );`);
         readIndexByOrder.set(statement.order, index);
         if (hasWrite) {
           // 写之前的 SELECT（角色未证明）没有返回行时不执行写语句，也不假装成功。
-          if (isDuplicateCheckRead(operation, statement)) pushDuplicateCheck(lines, `rows${index}`);
-          else pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null);
+          if (isDuplicateCheckRead(operation, statement)) pushDuplicateCheck(lines, `rows${index}`, inTransaction);
+          else pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null, inTransaction);
         }
       }
     }
@@ -1180,7 +1200,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     const rootOrder = operation.result_assembly?.root_statement_order ?? 0;
     const rootRows = `rows${readIndexByOrder.get(rootOrder) ?? 0}`;
 
-    if (objectRead) pushAbsenceCheck(lines, rootRows);
+    if (objectRead) pushAbsenceCheck(lines, rootRows, null, inTransaction);
 
     lines.push(`    return Response.json({`);
     // 信封常量（code/msg）来自观察到的样本，逐字写出。
@@ -1198,6 +1218,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       }
       lines.push(`      data: write${writeIndex}.insertId,`);
       lines.push(`    });`);
+      wrapTransaction();
       bodies.push({ operation, api, body: lines.join("\n") });
       continue;
     }
@@ -1241,6 +1262,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
       continue;
     }
     lines.push(`    });`);
+    wrapTransaction();
 
     bodies.push({ operation, api, body: lines.join("\n") });
   }
@@ -1315,7 +1337,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
   const source = `// GENERATED from this run's Spec package by @baseline/code-generator.
 // 每条 SQL、每个参数绑定、每个响应字段都来自 Spec 的证据；不要手改本文件 ——
 // 需要修改请改 Spec 并重新生成。
-import { runQuery, runWrite, type BindValue } from "@/lib/db";
+import { runQuery, runWrite, ${usesTransaction ? "withTransaction, Rollback, " : ""}type BindValue } from "@/lib/db";
 ${uses.clock ? 'import { now } from "@/lib/clock";\n' : ""}${helperSource(uses)}
 export const dynamic = "force-dynamic";
 

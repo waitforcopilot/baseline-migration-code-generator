@@ -316,6 +316,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
     if (statements.some((statement) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? ""))) {
       const flag = (operation.response_derived_mappings ?? []).find((mapping) => mapping.source === "success_flag_constant");
       const serverNow = bindings.find((binding) => binding.transform === "server_now");
+      const inTransaction = operation.transaction?.mode === "single_transaction";
       const hasPreRead = statements.some((statement) => !/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? ""));
       const uncheckedFields = [...bodyFieldPlan(operation, columnSchema)].filter(([, info]) => info.lengthUnchecked).map(([path]) => path);
       writer.addGap({
@@ -323,14 +324,23 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
         what: `写操作 ${operation.operation_id} 的生成路由只做了有限验证。`,
         why:
           "写路径仅在本机 MySQL 8.4 上验证，没有并发、回滚、失败路径的观察；Spec 的事务模式为 " +
-          `${operation.transaction?.mode ?? "未知"}（${operation.transaction?.evidence_level ?? "NOT_PROVEN"}），生成代码逐条自动提交、不加事务；` +
+          `${operation.transaction?.mode ?? "未知"}（${operation.transaction?.evidence_level ?? "NOT_PROVEN"}），` +
+          (inTransaction
+            ? "生成代码把本次命中的全部语句（含写前读）放进同一连接的同一事务：成功 commit，任一语句抛错 rollback 并返回 500，写前读未命中的 501 守卫在写入前回滚（请求形态与数组长度校验在取连接之前，不占用连接）；" +
+              "事务包装有观察支持（原系统 SET autocommit=0 … commit），但语句中途失败时原系统是否回滚未观察（NOT_PROVEN），隔离级别、写前读与写的锁行为、并发未验证；"
+            : operation.transaction?.mode === "autocommit_each_statement"
+              ? "生成代码逐条自动提交、不加事务，与 Spec 观察一致；"
+              : "Spec 未给出可识别的事务模式，生成代码逐条自动提交、不加事务（事务行为 NOT_PROVEN）；") +
           (hasPreRead
             ? "未观察到的错误响应（对象不存在、参数非法、重复提交、权限不足）为 NOT_PROVEN：写前读取（角色未证明）无行时返回 501 且不执行写语句，" +
               "该读取带 deleted = 0，所以已软删的行也按“不存在”处理；"
             : "本操作没有写前读取；未观察到的错误响应（参数非法、重复提交、权限不足）为 NOT_PROVEN：") +
           (bindings.some((binding) => binding.transform === "last_insert_id_of_statement")
-            ? "多 INSERT 操作：先执行主 INSERT，取其 insertId 作为后续 INSERT 的外键占位符值并作为响应 data；各语句逐条自动提交、不在事务里，" +
-              "中途某条失败会留下已写入的半截数据（失败路径未采集，NOT_PROVEN）；insertId 来源于值与回读的推导（DERIVED），不是已证明的外键约束；"
+            ? "多 INSERT 操作：先执行主 INSERT，取其 insertId 作为后续 INSERT 的外键占位符值并作为响应 data；" +
+              (inTransaction
+                ? "各语句在同一事务里，中途某条失败时回滚此前写入（回滚行为在原系统中未观察，NOT_PROVEN）；"
+                : "各语句逐条自动提交、不在事务里，中途某条失败会留下已写入的半截数据（失败路径未采集，NOT_PROVEN）；") +
+              "insertId 来源于值与回读的推导（DERIVED），不是已证明的外键约束；"
             : "") +
           (bindings.some((binding) => binding.transform === "comma_list_to_in_list")
             ? "批量（列表参数）操作：写前读取行数必须等于请求元素数才执行写语句；部分存在时目标行为未观察，不做部分写，返回 501。"

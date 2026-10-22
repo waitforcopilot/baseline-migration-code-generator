@@ -130,13 +130,17 @@ export function pool(): mysql.Pool {
 // 绑定值的类型必须和驱动的 execute() 一致 —— 用 unknown[] 会在 tsc 下直接失败。
 export type BindValue = string | number | boolean | null;
 
+// 事务连接。只有 Spec 标 single_transaction 的写操作才会传入；不传则走连接池逐条自动提交（现有行为）。
+export type Executor = mysql.PoolConnection;
+
 export async function runQuery(
   sql: string,
   args: BindValue[],
   label: string,
+  conn?: Executor,
 ): Promise<Record<string, unknown>[]> {
   try {
-    const [rows] = await pool().execute(sql, args);
+    const [rows] = conn ? await conn.execute(sql, args) : await pool().execute(sql, args);
     return rows as Record<string, unknown>[];
   } catch (error) {
     // 失败就是失败：不吞错误、不返回空列表冒充成功。
@@ -151,14 +155,72 @@ export async function runWrite(
   sql: string,
   args: BindValue[],
   label: string,
+  conn?: Executor,
 ): Promise<WriteResult> {
   try {
-    const [result] = await pool().execute(sql, args);
+    const [result] = conn ? await conn.execute(sql, args) : await pool().execute(sql, args);
     const header = result as { insertId?: number; affectedRows?: number };
     return { insertId: Number(header.insertId ?? 0), affectedRows: Number(header.affectedRows ?? 0) };
   } catch (error) {
     console.error(\`write failed for \${label}\`, { sql, args }, error);
     throw error;
+  }
+}
+
+/** 事务内提前结束：带着这个响应（如 501）返回，withTransaction 会先回滚、再释放连接。 */
+export class Rollback {
+  readonly response: Response;
+  constructor(response: Response) {
+    this.response = response;
+  }
+}
+
+/**
+ * 同一连接、同一事务：getConnection -> beginTransaction -> fn(conn) -> commit；
+ * fn 抛错或 commit 失败 -> rollback 后重新抛出；fn 返回 Rollback -> rollback 后返回其响应。
+ * release() 在 finally 里，且总是在 commit / rollback 之后。
+ * 隔离级别沿用数据库默认，不显式设置（目标系统的隔离级别未观察）。
+ */
+export async function withTransaction(fn: (conn: Executor) => Promise<Response | Rollback>): Promise<Response> {
+  const conn = await pool().getConnection();
+  let discard = false;
+  const rollbackQuietly = async () => {
+    try {
+      await conn.rollback();
+    } catch (rollbackError) {
+      // 回滚本身失败：连接状态未知，不放回连接池。
+      console.error("rollback failed", rollbackError);
+      discard = true;
+    }
+  };
+  try {
+    await conn.beginTransaction();
+    let outcome: Response | Rollback;
+    try {
+      outcome = await fn(conn);
+    } catch (error) {
+      await rollbackQuietly();
+      throw error;
+    }
+    if (outcome instanceof Rollback) {
+      try {
+        await conn.rollback();
+      } catch (error) {
+        discard = true;
+        throw error;
+      }
+      return outcome.response;
+    }
+    try {
+      await conn.commit();
+    } catch (error) {
+      await rollbackQuietly();
+      throw error;
+    }
+    return outcome;
+  } finally {
+    if (discard) conn.destroy();
+    else conn.release();
   }
 }
 `;
