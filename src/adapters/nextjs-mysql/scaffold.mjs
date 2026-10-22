@@ -113,6 +113,15 @@ export function pool(): mysql.Pool {
       database: required(${JSON.stringify(envNames.database)}),
       connectionLimit: 8,
       dateStrings: true,
+      // BIT(1) 是布尔标志位（如软删标记）。驱动默认交出 Buffer，JSON 序列化后成了
+      // {"type":"Buffer","data":[0]}，与 Spec 观察到的布尔值不一致；这里只对 BIT(1) 转布尔，其它类型走默认处理。
+      typeCast(field: { type: string; length: number; buffer: () => Buffer | null }, next: () => unknown) {
+        if (field.type === "BIT" && field.length === 1) {
+          const bytes = field.buffer();
+          return bytes === null ? null : bytes[0] === 1;
+        }
+        return next();
+      },
     });
   }
   return cachedPool;

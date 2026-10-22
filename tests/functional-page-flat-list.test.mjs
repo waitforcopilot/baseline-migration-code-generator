@@ -114,7 +114,8 @@ test("无分页列表：过滤形状来自其它已生成的列表形状；提�
   const result = emit({ withCombo: true });
   assert.deepEqual(result.config.shapes, [[], ["parentId"], ["name"], ["createTime"], ["name", "parentId"]], "组合形状在 shapes 里（已生成），但不产生单参数查询项");
   assert.deepEqual(result.config.filters.map((filter) => [filter.name, filter.count]), [["parentId", 1], ["name", 1], ["createTime", 1]]);
-  assert.ok([...gapIds(result)].some((id) => id.startsWith("G3-functional-filter-skipped-")));
+  assert.ok(gapIds(result).has("G3-functional-filter-combinations"));
+  assert.ok(![...gapIds(result)].some((id) => id.startsWith("G3-functional-filter-skipped-")));
   assert.match(result.source, /CONFIG\.shapes\.some\(\(shape\) => shape\.join\(","\) === key\)/);
   assert.match(result.source, /未发送请求/);
   // 重置：清条件与已应用条件，effect 随 applied 重新加载无参数形状

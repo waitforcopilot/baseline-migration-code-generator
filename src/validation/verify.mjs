@@ -188,6 +188,13 @@ async function assertRefusedShapes({ base, refusedShapes }) {
  *
  * 浏览器不可用时返回 not_run 并写明原因 —— 不伪装通过。
  */
+/** 分页接口把行放在 data.list，非分页的列表接口（如树表）直接把 data 当数组；两种形态都返回行数，其它返回 null。 */
+export function responseRowCount(body) {
+  if (Array.isArray(body?.data?.list)) return body.data.list.length;
+  if (Array.isArray(body?.data)) return body.data.length;
+  return null;
+}
+
 /**
  * 功能性页面（frontend.mode = functional）的渲染检查：真浏览器打开页面，行数与接口一致、
  * 声明的控件都在、没有错误块和控制台报错。写交互由端到端脚本在副本库上另验，这里只读。
@@ -220,7 +227,7 @@ async function verifyFunctionalPage({ base, routePath, frontend, dataEndpoint })
       present: Object.fromEntries(controls.map((name) => [name, document.querySelectorAll(`[data-testid="${name}"]`).length])),
     }), (frontend.controls ?? []).filter((name) => !["create-submit", "edit-submit"].includes(name)));
     const expected = await fetch(`${base}${dataEndpoint}`, { headers: frontend.request_headers ?? {}, signal: AbortSignal.timeout(20_000) }).then((response) => response.json()).catch(() => null);
-    const expectedRows = Array.isArray(expected?.data?.list) ? expected.data.list.length : null;
+    const expectedRows = responseRowCount(expected);
     const problems = [];
     if (rendered.error) problems.push(`页面显示错误：${rendered.error}`);
     for (const message of consoleErrors) problems.push(`浏览器控制台报错：${message}`);
@@ -518,11 +525,15 @@ export async function verifyAgainstDatabase({
     if (mutateFixture) {
       // 活性探针必须是**读**用例：写接口的响应（例如新建主键）不会因为
       // 改了某一行的内容而变化，拿它做探针只会得到一个假的"未变化"结论。
-      const probe = cases.find(
+      // 还必须在**此刻**仍能给出有效业务响应：前面的写用例可能已经把某个读用例的目标行删掉（软删后读返回 501），
+      // 这样的读用例拿不到有效基线，不能当探针；逐个试探，取第一个当前基线有效的。
+      const readCandidates = cases.filter(
         (testCase) =>
           /^(GET|HEAD)$/i.test(testCase.input.method ?? "GET") &&
           results.requests.find((r) => r.case_id === testCase.case_id)?.verdict === "passed",
       );
+      // 全都没有有效基线时仍用第一个候选：runLivenessCheck 会以「基线无效」判失败（不改库），而不是悄悄变成未执行。
+      const probe = (await pickLivenessProbe({ base, cases: readCandidates, businessPaths: livenessPaths })) ?? readCandidates[0] ?? null;
       if (!probe) {
         results.liveness = {
           performed: false,
@@ -554,6 +565,27 @@ export async function verifyAgainstDatabase({
     if (!server.killed) server.kill("SIGKILL");
   }
   return results;
+}
+
+/**
+ * 在候选读用例里挑活性探针：当前响应必须是有效业务响应，且（若声明了业务路径）这些路径都存在。
+ * 没有声明业务路径时只看响应有效性（后续 runLivenessCheck 会因缺路径而不改库）。
+ * 没有任何候选满足时返回 null。
+ */
+export async function pickLivenessProbe({ base, cases, businessPaths = [] }) {
+  for (const candidate of cases) {
+    const target = new URL(candidate.input.url);
+    const headers = Object.fromEntries((candidate.input.headers ?? []).map((header) => [header.name, header.value]));
+    try {
+      const response = await probeFetch(`${base}${target.pathname}${target.search}`, headers);
+      if (checkProbeResponse(response, "候选").length > 0) continue;
+      if (businessPaths.length > 0 && missingPaths(response.json, businessPaths).length > 0) continue;
+      return candidate;
+    } catch {
+      // 候选请求本身失败：换下一个
+    }
+  }
+  return null;
 }
 
 const PROBE_TIMEOUT_MS = 20_000;

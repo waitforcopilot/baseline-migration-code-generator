@@ -9,7 +9,7 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
 import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
@@ -334,6 +334,11 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
             : "") +
           (bindings.some((binding) => binding.transform === "comma_list_to_in_list")
             ? "批量（列表参数）操作：写前读取行数必须等于请求元素数才执行写语句；部分存在时目标行为未观察，不做部分写，返回 501。"
+            : "") +
+          (statementAppliesPlan(operation)
+            ? "数组长度只在观察到的长度集合内支持（" +
+              [...statementAppliesPlan(operation).arrays].map(([path, all]) => `${path}: ${JSON.stringify(all)}`).join("；") +
+              "），其它长度返回 501（NOT_PROVEN，不外推）；带 applies_when 的语句只在请求体数组长度属于其观察长度时执行；"
             : "") +
           (skippedReads.size > 0
             ? `内部读 ${[...skippedReads.keys()].map((order) => `read_after_write #${order}`).join("、")} 未执行——其结果不影响响应与后续写入（result_assembly、响应映射、后续绑定均未引用），未采集到的读副作用 NOT_PROVEN；`

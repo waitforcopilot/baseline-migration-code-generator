@@ -545,3 +545,30 @@ $ npm test
 - 改动（`src/adapters/nextjs-mysql/emit-functional-page.mjs`）：没有分页驱动时，退用无参数数组列表读（列 = `data[].<字段>`）；页面按 `paged` 开关生成取数/翻页/总数代码，无分页时不渲染；过滤形状与重置沿用原规则；缺口 `G3-functional-flat-list-for-tree`。两种驱动都没有（或无参数数组读并列）仍拒绝。
 - 验证：新增 `tests/functional-page-flat-list.test.mjs` 5 项；变异（无分页当分页、去掉形状一致校验、无分页分支不置 paged=false）均使测试失败后恢复；npm test 141 个：140 pass、1 skip、0 fail；demo01-120、demo03-118 重新生成，`project/src` 与 out-demo01-120-fn、out-demo03-118-v7 `diff -r` 无差异。demo02 Run-119 Spec -> `_codegen-trial/out-demo02-119-fe2`：`npm install && npm run build` 通过；page.tsx 含 search/reset/create/edit/delete，无 pager；本机库 d02p（端口 3984，服务已按 pid 停；mysqld 为既有进程，未动）页面返回 200，按 CONFIG 路径请求 list（无参数）、`parentId=0`、`name=11`、`createTime` 均 200，`name+parentId` 组合 501。
 - 局限：浏览器点击未由本次验证；树表只做扁平展示；无分页列表的 CONFIG 不含总数/页码。
+
+## 2026-10-22 T3：三目标 `generate --verify` 全量验证
+
+- 配置与脚本（目标约定都在仓库外）：`output/collector-runs/_downstream-trial35/`（`run-verify.sh`、`rebuild-db.sh`、`precond-demo0{1,2}.sql`、各目标 `gen-*.out/err/exit`）。每个目标验证前用 DDL+种子重建本机库（d121v/d119v/d118v），`--allow-write-verification` 开启写用例，liveness 用可逆 UPDATE（`CONCAT(.., '~lv')` / `REPLACE`）。
+- 结果（第 3 轮，修复后）：demo01 Run-121 / demo02 Run-119 / demo03 Run-118 的 `validation/results.json` verdict 均为 `passed`，`missing_required` 为空；验收用例 9/8/12 条全部 200 通过，无 501；liveness 三目标均“改动后变化、撤销后恢复”。
+- 发现并修复的真缺陷：
+  1. 生成工程数据库层把 BIT(1) 当 Buffer，响应里成 `{"type":"Buffer","data":[0]}`（demo03 子表 `deleted`），与 Spec 样本布尔不一致。修复：`scaffold.mjs` 连接池加 `typeCast`，仅 BIT(1) → 布尔。
+  2. 功能性页面检查只认 `data.list`，demo02 非分页列表（`data` 为数组）取不到行数而判失败。修复：`verify.mjs` 新增导出 `responseRowCount`。
+  3. 活性探针取“第一个通过的读用例”，但写用例已先把其目标行软删（501），基线无效致 liveness 失败。修复：新增 `pickLivenessProbe`，在候选读用例里选当前基线有效且含声明业务路径者；全无有效时仍沿用第一个候选使其以“基线无效”判失败，不静默变 not_run。
+- 非缺陷（验证数据前置不足，用 `precond-*.sql` 补，不放宽验证）：用例读/改/删的行（demo01 3574-3576、demo02 100 及更新用例要求的父级 99）由原采集运行自己创建，种子里没有；缺它们时路由返回 501“absence not observed”，用例按预期状态 200 判失败是正确的。
+- 测试：新增 `tests/verify-bit-rowcount.test.mjs` 5 项，4 个变异均使其失败后恢复；`npm test` 全量 146 项（145 通过，1 跳过，0 失败）。
+
+## 2026-10-22 T4：功能性页面组合查询缺口文字修正
+
+- 根因：页面运行时本就支持已采集的组合（`CONFIG.shapes` 含多参数形状，`search()` 精确匹配），只是缺口文字陈旧：`G3-functional-filter-skipped-*` 写“页面不渲染查询项/组合不可用”，`G3-functional-filter-single-shape` 写“都是单参数形状”，与 Run-122 的 Spec（name+sex、createTime+name）不符。
+- 改动：`emit-functional-page.mjs` 仅改缺口——有多参数形状时记 `G3-functional-filter-combinations`（列出已观察组合，未采集组合 NOT_PROVEN，非阻断），否则保留 `single-shape`；page.tsx 生成逻辑未动。
+- 验证：`functional-page.test.mjs` 新增/改写 3 项（含执行页面 `search()` 的命中/未命中），`functional-page-flat-list.test.mjs` 1 项断言更新；3 个变异均使测试失败后恢复；`npm test` 148 项（147 通过，1 跳过，0 失败）。Run-122 Spec 重新生成到 `_codegen-trial/out-demo01-122-fn2`：page.tsx 及 project/src 与 out-demo01-122-fn 逐字节相同，缺口更新。demo01-121、demo03-118 重新生成：`project/src` 除 `lib/db.ts` 外与已交付目录相同，`db.ts` 差异来自 T3 尚未提交的 `scaffold.mjs` BIT(1) typeCast（非本任务）。
+
+
+## 2026-10-22 T5-C：语句适用条件（applies_when）与子表多行
+
+- 缺陷：用旧 Spec（Run-124 含单行、两行课程两种新增）生成的 create 路由对 4 条语句无条件顺序执行，两行请求写 3 条课程，单行请求因 `demo03courses[1]` 必填校验 400。
+- 改动：`emit-route.mjs` 新增 `statementAppliesPlan`（读 spec-analyzer 的语句字段 `applies_when`，basis=observed_request_body_array_length）。带条件的写语句：路由先取各 array_path 的数组长度（非数组→400），长度不在 `all_observed_lengths` → 501 `{error:"unobserved array length", evidence_level:"NOT_PROVEN"}`（不执行任何 SQL）；其余语句按原顺序执行，条件语句包在 `if (applies<order>)`，主键传播（`write0.insertId`）不变；只被条件语句使用的 body 字段（含时间转换校验）仅在所属语句适用时才校验。保守拒绝：条件语句是读语句、条件格式不合法、主键来源语句（被 last_insert_id 引用）带条件。`generate-run.mjs`：`G5-write-route-<op>` 缺口加“数组长度只在观察到的长度集合内支持，其它长度 501（NOT_PROVEN）”。`emit-functional-page.mjs`：create 表单里带 applies_when 数组、下标 > 0 的叶子带 `optionalGroup`（标签“可选”），行数不超过 all_observed_lengths 最大值；`NESTED_BODY_HELPERS_OPTIONAL_SOURCE`（仅含可选行时内联）整行留空→省略、半填→“该行字段需全部填写”、跳行→提示；缺口 `G3-functional-create-optional-rows`；修改表单不变。
+- 测试：新增 `tests/applies-when.test.mjs` 11 项（路由生成/1 行/2 行/501/校验分条件/无 applies_when 不变；页面可选行、行数上限、请求体构造）；3 个变异（条件恒真、去掉 501 分支、页面空行不省略）均使其失败后恢复；`npm test` 全量 159 项（158 通过，1 跳过，0 失败）。
+- 回归：demo01 Run-121 / demo02 Run-119 / demo03 Run-118 Spec 重新生成，`project/` 与已交付 out-demo01-121-fn / out-demo02-119-fe2 / out-demo03-118-v7 逐字节相同，仅 `src/lib/db.ts`（工作区 T3 的 BIT typeCast）与构建产物 `next-env.d.ts` 不同。
+- 真实验证：新 Spec（spec-analyzer 重新 analyze Run-124）生成 `_codegen-trial/out-demo03-124-v2`，build 通过；本机库 d124 回放 Run-124 33 项：same 11、tolerated_only 22、other_diff 0、status_diff 0；两次 create 都 200 且响应相同；SQL：单行请求 1 条课程、两行请求 2 条课程（一条多行 INSERT）、班级各 1 条，student_id 指向 199/200；3 行与 0 行请求均 501 且库行数不变；受保护 52/31/18 不变。前置种子 `_downstream-trial41/precond-demo03.sql` 由 baseline-before + 首批读响应重建。
+- 未验证/限制：页面（浏览器）里可选行的交互未在浏览器验证，仅测请求体构造；条件语句为读语句、多数组交叉条件未实现（拒绝）；失败路径、并发、回滚仍无观察。

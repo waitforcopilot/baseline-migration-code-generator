@@ -19,7 +19,7 @@
 
 - **请求头**：`tenant-id` 等取 Spec 观察到的 header 绑定值（缺口 `G3-functional-header-default-*`）。**会话头**（架构 `session.user_id`）页面不能写死用户 id：必须由 `frontend.request_headers` 显式给出值——它是配置值，不是登录用户（缺口 `G3-functional-session-config`）；没给就不渲染需要会话的写控件（`G3-functional-write-controls-no-session`）。页面没有登录/认证。
 - **失败反馈**：只显示 `HTTP <状态>：<响应体原文前 200 字>`。Spec 没有观察失败路径的业务文案（NOT_PROVEN），不编造（`G3-functional-failure-feedback`）。
-- 只支持“一次一个过滤条件”（Spec 只观察到单参数形状）；组合查询不发请求。
+- 组合查询：见下节“组合查询”。
 - 样式只是最小可读样式，不还原目标页面。
 - `--verify` 对该模式做只读渲染检查（行数与接口一致、声明的控件在、无错误块）；点击后的读写交互需在副本库上用端到端脚本验证。
 
@@ -46,3 +46,16 @@ Spec 的 body 参数可以是 array/object（如 `demo03courses`、`demo03grade`
 - 过滤：同路径、同方法的其它已生成数组读形状，沿用“一次一个条件、提交的参数名集合必须与某个已生成形状完全一致”；重置 = 清条件并重新加载无参数形状。新增/修改/删除/批量删除的派生规则不变（无批量删除操作 → 不渲染并记缺口）。
 - 树结构不做树形渲染：朴素扁平表格，父级引用列只是普通一列；缺口 `G3-functional-flat-list-for-tree` 说明这一点。
 - 分页页面（demo01/demo03）的生成物与此前逐字节相同；测试见 `tests/functional-page-flat-list.test.mjs`。
+
+## 组合查询
+
+- 查询表单为每个**单参数**过滤项各渲染一个输入；多参数形状（如 Spec 观察到的 name+sex）不另渲染控件，但进入 `CONFIG.shapes`。
+- `search()`：把已填查询项的名称集合排序后，与 `CONFIG.shapes` 精确匹配；命中（单项或已观察的组合）→发请求，未命中（如三项同时填写、未采集的两项组合）→提示“未发送请求”，不发出生成路由会拒绝的形状。翻页沿用当前已应用的形状。
+- 缺口：存在多参数形状时记非阻断的 `G3-functional-filter-combinations`（列出会发请求的已观察组合；未采集组合的原系统行为 NOT_PROVEN）；没有任何多参数形状时记 `G3-functional-filter-single-shape`。不再产出 `G3-functional-filter-skipped-*`（它曾错写“页面不渲染”）。
+- 校验：`tests/functional-page.test.mjs` 提取页面 `search()` 源码执行，覆盖命中/未命中。
+
+## 子表可选行（applies_when）
+
+- 当 create 操作的数据库契约里语句带 `applies_when`（请求体数组长度适用条件）时，表单里该数组下标 > 0 的叶子（如 `demo03courses[1].name`）标为**可选行**：整行字段都留空 → 请求体省略该行；只填一部分 → 提示“该行字段需全部填写”，不发请求；第 k 行有内容而前一行为空 → 提示按顺序填写。行数不超过 `all_observed_lengths` 的最大值。
+- 修改表单不变：仍只回填/修改第 1 行。缺口 `G3-functional-create-optional-rows` 记录观察到的长度；其它长度后端返回 501 NOT_PROVEN。
+- 没有 `applies_when` 的操作与页面生成物与改动前逐字节相同。测试：`tests/applies-when.test.mjs`。

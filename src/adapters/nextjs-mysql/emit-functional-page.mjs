@@ -15,6 +15,8 @@
  * 每个控件带 data-testid/data-action，供验证脚本使用。
  */
 
+import { statementAppliesPlan } from "./emit-route.mjs";
+
 const WRITE_RE = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i;
 
 function jsx(value) {
@@ -391,15 +393,27 @@ export function emitFunctionalPage({
     else if (parameter.type === "number") kind = "number";
     filterDefs.push({ name: extra[0], kind, count, options: kind === "select" ? examples : [] });
   }
+  const comboShapes = [];
   for (const extra of shapes.filter((entry) => entry.length > 1)) {
-    gap(`G3-functional-filter-skipped-${extra.join("-")}`, extra.join(","), `已生成的列表形状带有多个过滤参数（${extra.join(", ")}）；页面不为它渲染查询项（查询项一次只对应一个单参数形状）。`, "该组合查询在页面上不可用。");
+    const label = [...extra].sort().join(",");
+    if (!comboShapes.includes(label)) comboShapes.push(label);
   }
-  gap(
-    "G3-functional-filter-single-shape",
-    "查询组合",
-    "已生成的过滤形状都是单参数形状；同时填写多个查询条件时页面不发请求并提示（不发出生成路由会拒绝的形状）。翻页沿用当前已应用的形状。",
-    "不支持组合查询；与原系统是否支持组合查询无关（Spec 只观察到单参数形状）。",
-  );
+  if (comboShapes.length > 0) {
+    // 多参数形状已进入 CONFIG.shapes，查询项按单参数渲染；已填查询项集合与某个形状完全一致才发请求
+    gap(
+      "G3-functional-filter-combinations",
+      "查询组合",
+      `页面会对已观察到的组合形状发请求：${comboShapes.map((entry) => `(${entry})`).join("、")}（同时填写这些查询项，且不填其它查询项）。只有采集到的组合会发请求；其它未采集的组合（例如三项同时填写）不发请求并提示，不发出生成路由会拒绝的形状。翻页沿用当前已应用的形状。`,
+      "未采集组合的行为 NOT_PROVEN（原系统是否支持未观察）。",
+    );
+  } else {
+    gap(
+      "G3-functional-filter-single-shape",
+      "查询组合",
+      "已生成的过滤形状都是单参数形状；同时填写多个查询条件时页面不发请求并提示（不发出生成路由会拒绝的形状）。翻页沿用当前已应用的形状。",
+      "不支持组合查询；与原系统是否支持组合查询无关（Spec 只观察到单参数形状）。",
+    );
+  }
 
   // ---- 6. 表单字段（create/update） ----
   // 主子表嵌套：body 参数（如 array/object 型）在数据库契约里被绑定到展平路径叶子（demo03courses[0].name），
@@ -422,7 +436,16 @@ export function emitFunctionalPage({
         else if (isLongText(example)) kind = "textarea";
         return [{ name: parameter.name, label: parameter.name, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number" }];
       }
-      return nestedPaths.map((path) => {
+      // 带 applies_when 的数组（子表多行）：下标 > 0 的行是可选行，整行留空 → 请求体省略该行；行数不超过观察到的最大长度。
+      const optionalArrays = nestedManual ? new Map() : statementAppliesPlan(dbOperation ?? {})?.arrays ?? new Map();
+      const optionalOf = (segments) => {
+        const arrayName = segments[0];
+        if (!optionalArrays.has(arrayName) || typeof segments[1] !== "number") return null;
+        const maxRows = Math.max(...optionalArrays.get(arrayName));
+        if (segments[1] < 1) return null;
+        return { group: `${arrayName}[${segments[1]}]`, beyondMax: segments[1] >= maxRows };
+      };
+      return nestedPaths.filter((path) => !optionalOf(parseBodyPath(path))?.beyondMax).map((path) => {
         const segments = parseBodyPath(path);
         const binding = bindingFor(dbOperation, "body", path);
         const example = valueAtSegments({ [parameter.name]: exampleOf(parameter) }, segments);
@@ -430,8 +453,16 @@ export function emitFunctionalPage({
         if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
         else if (typeof example === "number") kind = "number";
         else if (isLongText(example)) kind = "textarea";
-        const label = nestedManual ? `${path}（需手工提供，Spec 未采集到子表读取）` : path;
-        return { name: path, label, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number", path: segments };
+        const optional = optionalOf(segments);
+        const label = nestedManual ? `${path}（需手工提供，Spec 未采集到子表读取）` : optional ? `${path}（可选：整行留空则省略该行）` : path;
+        return {
+          name: path,
+          label,
+          kind,
+          sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number",
+          path: segments,
+          ...(optional ? { optionalGroup: optional.group } : {}),
+        };
       });
     };
     return bodyParams(api).flatMap(fieldsOf);
@@ -534,6 +565,17 @@ export function emitFunctionalPage({
   if (writeApis.create && create === null && !sessionGapNeeded) gap("G3-functional-create-missing", "新增", "create 操作无法派生表单，新增控件不渲染。");
   if (!writeApis.update) gap("G3-functional-update-missing", "修改", "没有已生成的 update 操作，修改控件不渲染。");
   else if (!updateFinal && canWrite(writeApis.update)) gap("G3-functional-update-missing", "修改", "修改需要已生成的按主键读取操作（get）和能对应到主键的 update body 字段，条件不满足，修改控件不渲染。");
+  const optionalGroups = [...new Set((create?.fields ?? []).map((field) => field.optionalGroup).filter(Boolean))];
+  if (create && optionalGroups.length > 0) {
+    const arrays = statementAppliesPlan(db.get(create.api.operation_id) ?? {})?.arrays ?? new Map();
+    gap(
+      "G3-functional-create-optional-rows",
+      optionalGroups.join(", "),
+      `新增表单的子表行 ${optionalGroups.join(", ")} 是可选行：Spec 的语句适用条件（applies_when）表明子表数组长度只观察到 ${[...arrays].map(([path, all]) => `${path}: ${JSON.stringify(all)}`).join("；")}。这些行整行留空 → 请求体省略该行；只填一部分 → 提示“该行字段需全部填写”且不发请求；行数不超过观察到的最大长度（其它长度后端返回 501 NOT_PROVEN）。修改表单仍只回填/修改第 1 行。`,
+      "新增的子表行数限于观察到的长度集合；更多行不支持。",
+      "spec-analyzer / collector（补采更多行数）",
+    );
+  }
   if (updateFinal) {
     const childPaths = updateFinal.fields.filter((field) => field.path && !childBackfilled.has(field.name)).map((field) => field.name);
     if (children.length > 0) {
@@ -619,7 +661,7 @@ export function emitFunctionalPage({
  * 页面里的嵌套请求体构造（仅当表单含展平路径叶子时才内联进页面）。纯函数、无 React 依赖：
  * 测试与验证脚本用 node:module 的 stripTypeScriptTypes 去掉类型后直接执行同一份源码。
  */
-export const NESTED_BODY_HELPERS_SOURCE = `type Segment = string | number;
+const NESTED_BODY_HELPERS_BASE = `type Segment = string | number;
 type BodyField = { name: string; kind: string; sendAs: string; path?: Segment[] };
 
 /** 把叶子值写到路径上：段是数字 → 数组下标（沿途缺失则建数组），否则对象键（沿途缺失则建对象）。 */
@@ -669,9 +711,42 @@ function buildRequestBody(fields: BodyField[], values: Record<string, string>): 
 }
 `;
 
+export const NESTED_BODY_HELPERS_SOURCE = NESTED_BODY_HELPERS_BASE;
+
+/**
+ * 含可选行（optionalGroup，下标 > 0 的子表行）的版本：整行字段都留空 → 省略该行；只填一部分 → 提示整行需全部填写；
+ * 第 k 行有内容而第 k-1 行（k-1 >= 1）整行为空 → 提示，避免请求体数组出现空洞。
+ */
+export const NESTED_BODY_HELPERS_OPTIONAL_SOURCE = NESTED_BODY_HELPERS_BASE
+  .replace("path?: Segment[] };", "path?: Segment[]; optionalGroup?: string };")
+  .replace(
+    "  const body: Record<string, unknown> = {};\n  for (const field of fields) {\n",
+    `  const body: Record<string, unknown> = {};
+  const skipped = new Set<string>();
+  const groups = new Map<string, BodyField[]>();
+  for (const field of fields) {
+    if (field.optionalGroup) groups.set(field.optionalGroup, [...(groups.get(field.optionalGroup) ?? []), field]);
+  }
+  for (const [group, members] of groups) {
+    const filled = members.filter((member) => (values[member.name] ?? "").trim() !== "").length;
+    if (filled === 0) skipped.add(group);
+    else if (filled < members.length) return { error: \`\${group} 该行字段需全部填写（或整行留空）\` };
+  }
+  for (const group of groups.keys()) {
+    const match = /^(.*)\\[(\\d+)\\]$/.exec(group);
+    if (match && !skipped.has(group) && Number(match[2]) > 1 && skipped.has(\`\${match[1]}[\${Number(match[2]) - 1}]\`)) {
+      return { error: \`\${group} 已填写，但前一行为空；请按顺序填写\` };
+    }
+  }
+  for (const field of fields) {
+    if (field.optionalGroup && skipped.has(field.optionalGroup)) continue;
+`,
+  );
+
 function renderSource(config) {
   const j = (value) => JSON.stringify(value);
   const nested = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.path));
+  const optionalRows = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.optionalGroup));
   const hasEdit = Boolean(config.update);
   const hasChildren = Boolean(config.update?.children?.length);
   const hasCreate = Boolean(config.create);
@@ -686,7 +761,7 @@ function renderSource(config) {
 import { useCallback, useEffect, useState } from "react";
 
 type Row = Record<string, unknown>;
-type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""} };
+type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""}${optionalRows ? "; optionalGroup?: string" : ""} };
 type Filter = { name: string; kind: string; count: number; options: string[] };
 type Config = {
   list: ${paged ? "{ path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean }" : "{ path: string }"};
@@ -735,7 +810,7 @@ async function describeFailure(response: Response): Promise<string> {
   return \`HTTP \${response.status}：\${text.slice(0, 200)}\`;
 }
 ${nested ? `
-${NESTED_BODY_HELPERS_SOURCE}` : ""}
+${optionalRows ? NESTED_BODY_HELPERS_OPTIONAL_SOURCE : NESTED_BODY_HELPERS_SOURCE}` : ""}
 export default function Page() {
   const [rows, setRows] = useState<Row[]>([]);
 ${paged ? `  const [total, setTotal] = useState<number | null>(null);
@@ -826,7 +901,7 @@ ${paged ? `
   }
 ` : ""}
 ${hasForm ? (nested ? `
-  function buildBody(fields: { name: string; kind: string; sendAs: string; path?: (string | number)[] }[], values: Record<string, string>): Record<string, unknown> | null {
+  function buildBody(fields: { name: string; kind: string; sendAs: string; path?: (string | number)[]${optionalRows ? "; optionalGroup?: string" : ""} }[], values: Record<string, string>): Record<string, unknown> | null {
     const result = buildRequestBody(fields, values);
     if ("error" in result) {
       setMessage(result.error);

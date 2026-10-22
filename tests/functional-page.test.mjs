@@ -297,11 +297,48 @@ test("集成：Run-112 Spec + functional 模式生成页面；默认 visual 模�
   }
 });
 
-test("多参数过滤形状：不为它渲染查询项（一次只对应一个单参数形状），并记缺口；形状列表仍包含它（提交时按完全一致匹配）", () => {
+test("多参数过滤形状：不为它渲染查询项，形状仍进 shapes；记准确的组合说明缺口，不再记“不渲染”缺口，也不记 single-shape", () => {
   const result = emit({ withCombo: true });
   assert.deepEqual(config(result).filters.map((filter) => filter.name), ["name", "sex", "createTime"]);
-  assert.ok(gapIds(result).has("G3-functional-filter-skipped-name-sex"));
   assert.ok(config(result).shapes.some((shape) => shape.join(",") === "name,sex"));
+  const ids = gapIds(result);
+  assert.ok(ids.has("G3-functional-filter-combinations"));
+  assert.ok(![...ids].some((id) => id.startsWith("G3-functional-filter-skipped-")), "不再产出“不渲染”缺口");
+  assert.ok(!ids.has("G3-functional-filter-single-shape"));
+  const gap = result.deviations.find((entry) => entry.gap_id === "G3-functional-filter-combinations");
+  assert.match(gap.note, /\(name,sex\)/);
+  assert.match(gap.note, /三项同时填写/);
+  assert.match(gap.impact, /NOT_PROVEN/);
+  assert.ok(!/页面不为它渲染/.test(gap.note));
+});
+
+test("没有多参数形状：仍是 single-shape 缺口，没有组合缺口", () => {
+  const result = emit({});
+  const ids = gapIds(result);
+  assert.ok(ids.has("G3-functional-filter-single-shape"));
+  assert.ok(!ids.has("G3-functional-filter-combinations"));
+});
+
+test("search 逻辑：已填查询项集合与多参数形状完全一致→发请求；未命中（单项缺失/三项）→提示不发", () => {
+  const result = emit({ withCombo: true });
+  const body = result.source.match(/function search\(\) \{([\s\S]*?)\n  \}\n\n  function reset/)[1]
+    .replace(/Record<string, string\[\]>/g, "Object").replace(/\\`/g, "`");
+  const run = (draftValues, shapes) => {
+    const calls = { applied: null, message: null };
+    const CONFIG = { list: { firstPage: 1 }, filters: config(result).filters, shapes };
+    const fn = new Function("CONFIG", "draft", "setMessage", "setApplied", "setPage", `${body.replace(/const filled: Object/, "const filled")}`);
+    fn(CONFIG, draftValues, (m) => { calls.message = m; }, (a) => { calls.applied = a; }, () => {});
+    return calls;
+  };
+  const shapes = config(result).shapes;
+  const hit = run({ name: ["abc"], sex: ["1"] }, shapes);
+  assert.deepEqual(hit.applied, { name: ["abc"], sex: ["1"] });
+  assert.equal(hit.message, null);
+  const miss = run({ name: ["abc"], sex: ["1"], createTime: ["a", "b"] }, shapes);
+  assert.equal(miss.applied, null);
+  assert.match(miss.message, /未发送请求/);
+  const missCombo = run({ sex: ["1"], createTime: ["a", "b"] }, shapes);
+  assert.equal(missCombo.applied, null);
 });
 
 test("批量删除的参数名取自该操作的列表绑定 source_path（不写死 ids）；没有列表绑定的 DELETE 不会被当成批量删除", () => {

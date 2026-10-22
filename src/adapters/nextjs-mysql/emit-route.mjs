@@ -336,6 +336,7 @@ export function refusalReasons(rawOperation, api = null, context = {}) {
       }
     }
   }
+  reasons.push(...(statementAppliesPlan(operation)?.problems ?? []));
   if ((operation.ambiguous_parameter_bindings ?? []).length > 0) {
     reasons.push("存在未消解的参数绑定歧义（ambiguous_parameter_bindings）");
   }
@@ -377,8 +378,80 @@ function makeRenderContext(operation, { sessionUserHeader = null } = {}) {
     lists: new Map(),
     uses: { clock: false, naive: false, epoch: false, list: false, nested: false },
     nextId: 0,
+    appliesPlan: statementAppliesPlan(operation),
+    currentApplies: null,
     statementIndexByOrder: new Map((operation.statements ?? []).map((statement, index) => [statement.order, index])),
   };
+}
+
+/**
+ * 语句适用条件（Spec 的 applies_when，basis=observed_request_body_array_length）：
+ * 语句只在请求体数组长度属于 observed_lengths 时执行；all_observed_lengths 之外的长度 501（NOT_PROVEN，不外推）。
+ * 返回 { arrays: Map<array_path, number[]>（全集）, byOrder: Map<order, { name, conditions: [{array_path, observed_lengths}] }>, problems }，
+ * 没有任何带 applies_when 的语句时返回 null（此时生成物与旧版逐字节相同）。
+ */
+export function statementAppliesPlan(operation) {
+  const statements = operation.statements ?? [];
+  if (!statements.some((statement) => statement.applies_when !== undefined && statement.applies_when !== null)) return null;
+  const arrays = new Map();
+  const byOrder = new Map();
+  const problems = [];
+  const isLengths = (value) => Array.isArray(value) && value.length > 0 && value.every((entry) => Number.isInteger(entry) && entry >= 0);
+  for (const statement of statements) {
+    const applies = statement.applies_when;
+    if (applies === undefined || applies === null) continue;
+    const label = `语句 #${statement.order} 的 applies_when`;
+    if (applies.basis !== "observed_request_body_array_length") {
+      problems.push(`${label}：basis ${JSON.stringify(applies.basis)} 未实现`);
+      continue;
+    }
+    if (!Array.isArray(applies.conditions) || applies.conditions.length === 0) {
+      problems.push(`${label}：缺 conditions`);
+      continue;
+    }
+    if (!/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? "")) {
+      problems.push(`${label}：只支持写语句带适用条件（读语句 #${statement.order} 不支持）`);
+      continue;
+    }
+    const conditions = [];
+    for (const condition of applies.conditions) {
+      const path = condition?.array_path;
+      const all = applies.all_observed_lengths?.[path];
+      if (typeof path !== "string" || path === "" || !isLengths(condition.observed_lengths) || !isLengths(all)) {
+        problems.push(`${label}：条件格式不合法（array_path / observed_lengths / all_observed_lengths）`);
+        continue;
+      }
+      const allSorted = [...new Set(all)].sort((a, b) => a - b);
+      if (arrays.has(path) && JSON.stringify(arrays.get(path)) !== JSON.stringify(allSorted)) {
+        problems.push(`${label}：数组 ${path} 的 all_observed_lengths 在不同语句间不一致`);
+        continue;
+      }
+      arrays.set(path, allSorted);
+      conditions.push({ array_path: path, observed_lengths: [...new Set(condition.observed_lengths)].sort((a, b) => a - b) });
+    }
+    byOrder.set(statement.order, { name: `applies${statement.order}`, conditions });
+  }
+  for (const binding of operation.parameter_bindings ?? []) {
+    if (binding.transform === "last_insert_id_of_statement" && byOrder.has(binding.from_statement_order)) {
+      problems.push(`语句 #${binding.from_statement_order} 带 applies_when 且被后续语句的 last_insert_id 引用：主键来源语句不得是条件语句`);
+    }
+  }
+  return { arrays, byOrder, problems: [...new Set(problems)] };
+}
+
+export function appliesLengthVariable(path) {
+  return `len_${identifier(path)}`;
+}
+
+/** 某 body 路径是否只被条件语句使用：返回 null（无条件，照旧校验）或适用变量名数组（任一适用才校验）。 */
+function conditionalOwners(plan, operation, path) {
+  const bindings = (operation.parameter_bindings ?? []).filter((binding) => binding.source === "body" && binding.source_path === path);
+  const owners = [];
+  for (const binding of bindings) {
+    if (binding.statement_order === undefined || !plan.byOrder.has(binding.statement_order)) return null;
+    owners.push(plan.byOrder.get(binding.statement_order).name);
+  }
+  return owners.length > 0 ? [...new Set(owners)] : null;
 }
 
 function arrayVariable(path) {
@@ -414,10 +487,12 @@ function bindingExpression(binding, index, ctx) {
           : null;
   if (raw === null) return null;
   if (binding.transform === "iso8601_to_mysql_datetime" || (binding.transform === "epoch_ms_to_mysql_datetime" && binding.source === "body")) {
-    const key = `${binding.source}:${binding.source_path}:${index}:${binding.transform}`;
+    const applies = ctx.currentApplies;
+    const key = `${binding.source}:${binding.source_path}:${index}:${binding.transform}:${applies ?? ""}`;
     if (!ctx.precomputed.has(key)) {
       const name = `dt${ctx.nextId++}_${identifier(binding.source_path)}`;
       ctx.precomputed.set(key, name);
+      const before = ctx.validations.length;
       if (binding.transform === "iso8601_to_mysql_datetime") {
         ctx.uses.naive = true;
         ctx.validations.push(
@@ -436,6 +511,12 @@ function bindingExpression(binding, index, ctx) {
           `    }`,
         );
       }
+      if (applies) {
+        // 条件语句的转换/校验只在该语句适用时做（let + if 包裹，其它长度的请求不会因另一行缺失而 400）。
+        const block = ctx.validations.splice(before).map((line) => `  ${line}`);
+        block[0] = block[0].replace(/^(\s*)const (\w+) = /, "$1$2 = ");
+        ctx.validations.push(`    let ${name}: string | null = null;`, `    if (${applies}) {`, ...block, `    }`);
+      }
     }
     return ctx.precomputed.get(key);
   }
@@ -449,6 +530,7 @@ function sqlLiteral(sql) {
 }
 
 function renderStatement(statement, operation, routeLabel, ctx) {
+  ctx.currentApplies = ctx.appliesPlan?.byOrder.get(statement.order)?.name ?? null;
   const args = [];
   const listVars = [];
   let unresolved = null;
@@ -984,9 +1066,36 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     if (refused.some((entry) => entry.operation_id === operation.operation_id)) continue;
 
     // ---- 所有校验与"先算"的值都在任何 SQL 之前 ----
+    const appliesPlan = ctx.appliesPlan;
+    if (appliesPlan) {
+      // 语句适用条件：先取各数组长度；全集之外 501（NOT_PROVEN，不外推，不执行任何 SQL）。
+      for (const [path, all] of appliesPlan.arrays) {
+        const access = bodyRef(path, ctx.uses);
+        const variable = appliesLengthVariable(path);
+        lines.push(`    // ${path}：Spec 观察到的数组长度 ${JSON.stringify(all)}；其它长度 NOT_PROVEN（501），不外推。`);
+        lines.push(`    if (!Array.isArray(${access})) {`);
+        lines.push(`      return Response.json({ error: "invalid body field", field: ${JSON.stringify(path)}, reason: "expected an array" }, { status: 400 });`);
+        lines.push(`    }`);
+        lines.push(`    const ${variable} = (${access} as unknown[]).length;`);
+        lines.push(`    if (![${all.join(", ")}].includes(${variable})) {`);
+        lines.push(
+          `      return Response.json({ error: "unobserved array length", evidence_level: "NOT_PROVEN", reason: ${JSON.stringify(`request body array ${path} was observed with lengths ${JSON.stringify(all)} only`)} + \`; got \${${variable}}\` }, { status: 501 });`,
+        );
+        lines.push(`    }`);
+      }
+      for (const [order, entry] of appliesPlan.byOrder) {
+        const expression = entry.conditions
+          .map((condition) => `[${condition.observed_lengths.join(", ")}].includes(${appliesLengthVariable(condition.array_path)})`)
+          .join(" && ");
+        lines.push(`    // 语句 #${order} 只在 ${entry.conditions.map((condition) => `${condition.array_path} 长度 ∈ ${JSON.stringify(condition.observed_lengths)}`).join(" 且 ")} 时执行。`);
+        lines.push(`    const ${entry.name} = ${expression};`);
+      }
+    }
     const fieldPlan = bodyFieldPlan(operation, columnSchema);
     for (const [path, info] of fieldPlan) {
       const access = bodyRef(path, ctx.uses);
+      const owners = appliesPlan ? conditionalOwners(appliesPlan, operation, path) : null;
+      const fieldStart = lines.length;
       lines.push(`    if (${access} === undefined) {`);
       lines.push(`      return Response.json({ error: "missing body field", field: ${JSON.stringify(path)} }, { status: 400 });`);
       lines.push(`    }`);
@@ -999,6 +1108,11 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         lines.push(`    if (typeof ${access} === "string" && [...${access}].length > ${info.length}) {`);
         lines.push(`      return Response.json({ error: "invalid body field", field: ${JSON.stringify(path)}, reason: ${JSON.stringify(`exceeds column length ${info.length}`)} }, { status: 400 });`);
         lines.push(`    }`);
+      }
+      if (owners) {
+        // 只被条件语句使用的字段：仅在所属语句适用时才做必填/类型校验。
+        const block = lines.splice(fieldStart).map((line) => `  ${line}`);
+        lines.push(`    if (${owners.join(" || ")}) {`, ...block, `    }`);
       }
     }
     for (const [path, count] of ctx.arrayCounts) {
@@ -1033,11 +1147,15 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
     for (const { statement, index, rendered } of renderedStatements) {
       const isWrite = /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql);
       if (isWrite) {
-        lines.push(`    const write${index} = await runWrite(`);
-        lines.push(`      ${sqlLiteral(rendered.sql)},`);
-        lines.push(`      [${rendered.args.join(", ")}],`);
-        lines.push(`      ${JSON.stringify(routeLabel)},`);
-        lines.push(`    );`);
+        const guard = appliesPlan?.byOrder.get(statement.order)?.name ?? null;
+        const pad = guard ? "  " : "";
+        if (guard) lines.push(`    if (${guard}) {`);
+        lines.push(`${pad}    ${guard ? "await" : "const write" + index + " = await"} runWrite(`);
+        lines.push(`${pad}      ${sqlLiteral(rendered.sql)},`);
+        lines.push(`${pad}      [${rendered.args.join(", ")}],`);
+        lines.push(`${pad}      ${JSON.stringify(routeLabel)},`);
+        lines.push(`${pad}    );`);
+        if (guard) lines.push(`    }`);
         writeIndexByOrder.set(statement.order, index);
       } else {
         lines.push(`    const rows${index} = await runQuery(`);
