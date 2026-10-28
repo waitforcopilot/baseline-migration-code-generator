@@ -229,14 +229,29 @@ test("没有无过滤列表操作 / 驱动列表绑定会话来源 → 整页拒
   assert.match(refusedHeader.refusal, /没有观察值/);
 });
 
-test("列头文案：Spec 表头行按列序对应（字段数或字段数+1）；对不上就用字段名；不渲染采集到的样本行", () => {
+test("列头文案：按列表行已绑定单元格的横坐标对应表头；没有证据的字段用字段名；操作列夹在中间不影响；不渲染采集到的样本行", () => {
   const label = (text, x, y = 100) => ({ text, rect: { x, y, width: 50, height: 20 }, data_binding: { bound: false, reason: "no_matching_field_value" } });
-  const withHeader = emit({}, { componentsSpec: { components: [{ component_id: "r", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: [label("编号", 10), label("名字", 100), label("出生年", 200), label("操作", 300)] }] } });
-  assert.deepEqual(config(withHeader).columns.map((column) => column.label), ["编号", "名字", "出生年"]);
-  assert.ok(gapIds(withHeader).has("G3-functional-header-text-by-order"));
-  const mismatch = emit({}, { componentsSpec: { components: [{ component_id: "r", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: [label("甲", 10), label("乙", 100)] }] } });
-  assert.deepEqual(config(mismatch).columns.map((column) => column.label), ["id", "name", "birthday"]);
-  assert.ok(gapIds(mismatch).has("G3-functional-header-text-by-field-name"));
+  const cell = (path, x, y = 300) => ({ text: "v", rect: { x, y, width: 50, height: 20 }, data_binding: { bound: true, target_json_path: path } });
+  const spec = (header, cells) => ({ components: [{ component_id: "h", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: header }, { component_id: "b", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: cells }] });
+  // 页面列序（编号、名字、出生年）与字段序一致，且操作列夹在中间
+  const ok = emit({}, { componentsSpec: spec([label("编号", 12), label("名字", 112), label("操作", 160), label("出生年", 212)], [cell("data.list[].id", 10), cell("data.list[].name", 100), cell("data.list[].birthday", 200)]) });
+  assert.deepEqual(config(ok).columns.map((column) => column.label), ["编号", "名字", "出生年"]);
+  assert.ok(gapIds(ok).has("G3-functional-header-text-by-position"));
+  // 页面列序与字段序不同：按单元格位置对应，而不是按序号
+  const reordered = emit({}, { componentsSpec: spec([label("出生年", 12), label("名字", 112), label("编号", 212)], [cell("data.list[].birthday", 10), cell("data.list[].name", 100), cell("data.list[].id", 200)]) });
+  assert.deepEqual(config(reordered).columns.map((column) => column.label), ["编号", "名字", "出生年"]);
+  // 部分字段没有已绑定单元格 → 该字段用字段名
+  const partial = emit({}, { componentsSpec: spec([label("编号", 12), label("名字", 112)], [cell("data.list[].id", 10), cell("data.list[].name", 100)]) });
+  assert.deepEqual(config(partial).columns.map((column) => column.label), ["编号", "名字", "birthday"]);
+  // 距离太远 / 两个字段挤到同一个表头 → 都用字段名
+  const far = emit({}, { componentsSpec: spec([label("甲", 900)], [cell("data.list[].id", 10), cell("data.list[].name", 100)]) });
+  assert.deepEqual(config(far).columns.map((column) => column.label), ["id", "name", "birthday"]);
+  const clash = emit({}, { componentsSpec: spec([label("甲", 50)], [cell("data.list[].id", 10), cell("data.list[].name", 100)]) });
+  assert.deepEqual(config(clash).columns.map((column) => column.label), ["id", "name", "birthday"]);
+  // 没有任何已绑定单元格（旧行为会按序号硬配）→ 全部字段名
+  const noCells = emit({}, { componentsSpec: spec([label("甲", 10), label("乙", 100), label("丙", 200)], []) });
+  assert.deepEqual(config(noCells).columns.map((column) => column.label), ["id", "name", "birthday"]);
+  assert.ok(gapIds(noCells).has("G3-functional-header-text-by-field-name"));
   const sampleSpec = { components: [{ component_id: "row", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: [{ text: "CAPTURED-SAMPLE", rect: { x: 1, y: 300, width: 5, height: 5 }, data_binding: { bound: false, reason: "value_equality_only_no_corroboration" } }] }] };
   assert.ok(!emit({}, { componentsSpec: sampleSpec }).source.includes("CAPTURED-SAMPLE"));
 });

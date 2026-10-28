@@ -123,21 +123,49 @@ function objectFields(dbOperation) {
 }
 
 /**
- * 列头文案：Spec 页面分析里“表头那一行”的观察文案，按列序与字段一一对应（字段数或字段数+1，
- * 后者最后一个是操作列）。对不上就返回 null，调用方用字段名。这是按列序的对应，不是按名字证明的。
+ * 列头文案：Spec 页面分析里“表头那一行”的观察文案。用列表行里已绑定到该字段的单元格的横坐标，
+ * 在表头行里取最近的一个表头（距离不超过阈值，且一个表头只给一个字段，操作列不参与）；没有已绑定单元格、
+ * 距离太远或有冲突的字段返回 null（调用方用字段名）。这是按位置的对应（DERIVED），不是按名字证明的。
+ * 旧做法按字段序号逐个对表头，字段顺序与页面列序不同、或操作列夹在表头中间时会错位。
  */
-function observedHeaderTexts(componentsSpec, fieldCount) {
-  let best = null;
+function observedHeaderTexts(componentsSpec, fields, paged = true) {
+  const cellRe = paged ? /^data\.list\[\]\.([^.[\]]+)$/ : /^data\[\]\.([^.[\]]+)$/;
+  const cellX = new Map();
+  const headerRows = [];
   for (const component of componentsSpec?.components ?? []) {
-    if (!component.is_dom_container || component.repeating_structure?.is_repeating) continue;
-    const labels = (component.labels ?? []).filter((label) => !label.data_binding?.bound && label.data_binding?.reason === "no_matching_field_value" && label.rect);
-    if (labels.length < fieldCount) continue;
-    const minY = Math.min(...labels.map((label) => label.rect.y));
-    const row = labels.filter((label) => Math.abs(label.rect.y - minY) < 4).sort((left, right) => left.rect.x - right.rect.x);
-    if (row.length !== fieldCount && row.length !== fieldCount + 1) continue;
-    if (best === null || row.length > best.length) best = row;
+    if (!component.is_dom_container) continue;
+    const labels = component.labels ?? [];
+    for (const label of labels) {
+      const match = label.data_binding?.bound ? cellRe.exec(label.data_binding.target_json_path ?? "") : null;
+      if (match && label.rect) cellX.set(match[1], [...(cellX.get(match[1]) ?? []), label.rect.x]);
+    }
+    const unbound = labels.filter((label) => !label.data_binding?.bound && label.data_binding?.reason === "no_matching_field_value" && label.rect);
+    if (unbound.length === 0) continue;
+    const minY = Math.min(...unbound.map((label) => label.rect.y));
+    const row = unbound.filter((label) => Math.abs(label.rect.y - minY) < 4 && String(label.text).trim() !== "操作").sort((left, right) => left.rect.x - right.rect.x);
+    if (row.length >= 2) headerRows.push(row);
   }
-  return best ? best.slice(0, fieldCount).map((label) => String(label.text)) : null;
+  const result = fields.map(() => null);
+  if (cellX.size === 0 || headerRows.length === 0) return null;
+  const median = (values) => [...values].sort((x, y) => x - y)[Math.floor(values.length / 2)];
+  const THRESHOLD = 80;
+  let best = null;
+  for (const row of headerRows) {
+    const picks = fields.map((entry) => {
+      const xs = cellX.get(entry.field);
+      if (!xs) return null;
+      const x = median(xs);
+      let nearest = null;
+      for (const header of row) if (nearest === null || Math.abs(header.rect.x - x) < Math.abs(nearest.rect.x - x)) nearest = header;
+      return nearest && Math.abs(nearest.rect.x - x) <= THRESHOLD ? nearest : null;
+    });
+    const used = new Map();
+    for (const header of picks) if (header) used.set(header, (used.get(header) ?? 0) + 1);
+    const texts = picks.map((header) => (header && used.get(header) === 1 ? String(header.text) : null));
+    const count = texts.filter(Boolean).length;
+    if (best === null || count > best.count) best = { texts, count };
+  }
+  return best && best.count > 0 ? best.texts : null;
 }
 
 /**
@@ -275,18 +303,18 @@ export function emitFunctionalPage({
       "项目组架构（页面形态）/ spec-analyzer（补证树结构）",
     );
   }
-  const headerTexts = observedHeaderTexts(componentsSpec, fields.length);
+  const headerTexts = observedHeaderTexts(componentsSpec, fields, paged);
   gap(
-    headerTexts ? "G3-functional-header-text-by-order" : "G3-functional-header-text-by-field-name",
+    headerTexts ? "G3-functional-header-text-by-position" : "G3-functional-header-text-by-field-name",
     "列头文案",
     headerTexts
-      ? "列头取 Spec 页面分析里表头那一行的观察文案，按列序与响应字段一一对应（不是按名字证明的对应）；对不上时应以字段名为准。"
+      ? "列头取 Spec 页面分析里表头那一行的观察文案，按“列表行里已绑定到该字段的单元格横坐标最近的表头”对应（按位置，不是按名字证明）；没有已绑定单元格、距离太远或冲突的字段，列头直接用字段名。"
       : "Spec 页面分析里没有能与字段数对上的表头行，列头直接用响应字段名。",
-    "列头文案可能与字段不完全对应（仅按列序）。",
+    "列头文案按位置对应，可能与字段不完全对应。",
   );
   const columns = fields.map((entry, index) => ({
     field: entry.field,
-    label: headerTexts ? headerTexts[index] : entry.field,
+    label: headerTexts?.[index] ?? entry.field,
     kind: entry.transform === "mysql_datetime_to_epoch_ms" ? "datetime" : "text",
   }));
 

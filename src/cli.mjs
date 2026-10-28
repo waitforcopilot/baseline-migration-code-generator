@@ -33,6 +33,7 @@ const USAGE = `用法：
                           [--db-host <h> --db-port <p> --db-user <u> --db-password <p> --db-name <n>]
                           [--liveness-mutate "<cmd>" --liveness-undo "<cmd>" --liveness-path <a.b[,c.d]>]
                           [--allow-write-verification]   # 允许执行写用例（会真的写测试库）
+                          [--write-case-hook "<cmd>"]     # 每个写用例前后各执行一次（环境变量 VERIFY_PHASE=before|after、VERIFY_CASE_ID、VERIFY_STATUS、VERIFY_RESPONSE_BODY），由调用方摆好/清理库状态
                           [--verify-session-user <值>]    # 架构声明了 session 来源时，验证请求带的会话头取值
   code-generator inspect --spec <spec-package>
   code-generator adapters
@@ -172,6 +173,19 @@ async function main(argv) {
           frontend: implementationMap.frontend,
           componentsSpec: input.has("spec/components.json") ? input.readJson("spec/components.json") : null,
           livenessPaths: (flag(rest, "--liveness-path") ?? "").split(",").map((path) => path.trim()).filter(Boolean),
+          ...(flag(rest, "--write-case-hook")
+            ? (() => {
+                const run = (phase, testCase, record) => {
+                  const result = spawnSync("bash", ["-c", flag(rest, "--write-case-hook")], {
+                    encoding: "utf8",
+                    timeout: 60_000,
+                    env: { ...process.env, VERIFY_PHASE: phase, VERIFY_CASE_ID: testCase.case_id, VERIFY_STATUS: String(record?.status ?? ""), VERIFY_RESPONSE_BODY: JSON.stringify(record?.body ?? null) },
+                  });
+                  if (result.status !== 0) throw new Error(`exit ${result.status}: ${(result.stderr ?? "").slice(0, 300)}`);
+                };
+                return { beforeWriteCase: async (testCase) => run("before", testCase, null), afterWriteCase: async (testCase, record) => run("after", testCase, record) };
+              })()
+            : {}),
           mutateFixture:
             mutateCommand && undoCommand
               ? {

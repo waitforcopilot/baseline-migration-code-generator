@@ -436,6 +436,8 @@ export async function verifyAgainstDatabase({
   refusedShapes = [],
   packageManager = "npm",
   mutateFixture = null,
+  beforeWriteCase = null,
+  afterWriteCase = null,
   livenessPaths = [],
   allowWriteCases = false,
   frontend = null,
@@ -481,6 +483,14 @@ export async function verifyAgainstDatabase({
         continue;
       }
       let record;
+      if (isWrite && beforeWriteCase) {
+        try {
+          await beforeWriteCase(testCase);
+        } catch (error) {
+          results.requests.push({ case_id: testCase.case_id, url, verdict: "failed", write_case: true, problems: [`write-case-hook(before) failed: ${String(error?.message ?? error).slice(0, 300)}`] });
+          continue;
+        }
+      }
       try {
         const headers = Object.fromEntries((testCase.input.headers ?? []).map((header) => [header.name, header.value]));
         const hasBody = testCase.input.body !== null && testCase.input.body !== undefined;
@@ -506,6 +516,16 @@ export async function verifyAgainstDatabase({
       }
       const assertion = assertCase(testCase, record, samplesByCase.get(testCase.case_id) ?? null);
       results.requests.push({ ...record, write_case: isWrite, ...assertion });
+      // 写用例各自打在同一张库上：create 留下的行会让随后录制的 update 撞上唯一键（501）。
+      // 调用方给钩子（--write-case-hook）时，每个写用例前后各调用一次（VERIFY_PHASE=before/after），由调用方摆好/清理该用例需要的库状态（如 create 前让唯一键空闲、update 前让目标行在）；钩子失败按验证失败记，不吞。
+      if (isWrite && afterWriteCase) {
+        try {
+          await afterWriteCase(testCase, record);
+        } catch (error) {
+          results.requests[results.requests.length - 1].problems = [...(assertion.problems ?? []), `write-case-hook(after) failed: ${String(error?.message ?? error).slice(0, 300)}`];
+          results.requests[results.requests.length - 1].verdict = "failed";
+        }
+      }
     }
 
     results.refused_shape_checks = await assertRefusedShapes({ base, refusedShapes });

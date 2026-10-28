@@ -653,6 +653,50 @@ http.createServer((req, res) => {
   }
 });
 
+test("写用例钩子：create 占用的唯一键在 update 前由钩子清掉，create/update 验收用例可同时通过；无钩子时 update 501", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-hook-"));
+  try {
+    writeFileSync(join(dir, "package.json"), json({ name: "fake", scripts: { start: "node server.mjs" } }));
+    // 假服务：POST 占住唯一键；键被占时 PUT 返回 501（重名）；GET /state?free=1 模拟“库状态”清理。
+    writeFileSync(
+      join(dir, "server.mjs"),
+      `import http from "node:http";
+let taken = false;
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((req, res) => {
+  const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  if (req.url === "/") return send(200, {});
+  if (req.url === "/free") { taken = false; return send(200, {}); }
+  if (req.method === "POST") { taken = true; return send(200, { code: 0, data: true }); }
+  if (req.method === "PUT") return taken ? send(501, { error: "duplicate" }) : send(200, { code: 0, data: true });
+  send(200, { code: 0, data: true });
+}).listen(port);
+`,
+    );
+    const make = (id, method) => ({ case_id: id, kind: "api_operation", expected: { kind: "unproven", status: 200 }, input: { method, url: `http://x/${id}`, headers: [], body: {} } });
+    const common = { projectDir: dir, env: {}, cases: [make("post-row", "POST"), make("put-row", "PUT")], allowWriteCases: true, packageManager: "npm" };
+    const without = await verifyAgainstDatabase({ ...common, port: 39781 });
+    assert.deepEqual(without.requests.map((request) => request.verdict), ["passed", "failed"]);
+    const phases = [];
+    const withHook = await verifyAgainstDatabase({
+      ...common,
+      port: 39782,
+      beforeWriteCase: async (testCase) => phases.push(`before:${testCase.case_id}`),
+      afterWriteCase: async (testCase) => {
+        phases.push(`after:${testCase.case_id}`);
+        await fetch("http://127.0.0.1:39782/free");
+      },
+    });
+    assert.deepEqual(withHook.requests.map((request) => request.verdict), ["passed", "passed"], JSON.stringify(withHook.requests.map((r) => [r.case_id, r.status])));
+    assert.deepEqual(phases, ["before:post-row", "after:post-row", "before:put-row", "after:put-row"]);
+    // 钩子失败 → 该用例记失败，不吞
+    const failing = await verifyAgainstDatabase({ ...common, port: 39783, afterWriteCase: async () => { throw new Error("boom"); } });
+    assert.ok(failing.requests.every((request) => request.verdict === "failed" && request.problems.some((problem) => problem.includes("boom"))));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("负向形状检查：HEAD/GET/OPTIONS 探测不带请求体；路由不存在（404）按“被拒绝”如实判通过，200 判失败", async () => {
   const dir = mkdtempSync(join(tmpdir(), "verify-head-"));
   try {
