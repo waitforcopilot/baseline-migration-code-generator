@@ -335,7 +335,7 @@ export function refusalReasons(rawOperation, api = null, context = {}) {
   const hasUpdateOrDelete = statementsList.some((statement) => /^\s*(UPDATE|DELETE)\b/i.test(statement.parameterized_sql ?? ""));
   if (hasInsert && !hasUpdateOrDelete) {
     for (const statement of statementsList.filter((entry) => !isWriteSql(entry) && entry.role === "read_before_write_role_unknown")) {
-      if (!isDuplicateCheckRead(operation, statement)) {
+      if (!isDuplicateCheckRead(operation, statement) && !isReferenceExistenceRead(operation, statement)) {
         reasons.push(`INSERT 前的读语句 #${statement.order} 的方向判定不了：它不是 WHERE 与 INSERT 绑定同一组参数的重名/存在性检查，"没命中"是继续写还是拒绝 Spec 没有证据`);
       }
     }
@@ -775,6 +775,42 @@ export function isDuplicateCheckRead(operation, readStatement) {
       }
     }
     if (!accepted) return false;
+  }
+  return anchored;
+}
+
+/**
+ * 写之前的 SELECT 是否是"引用存在性检查"（DERIVED，方向没有被 Spec 证明）：读的表不是本操作写的任何表，
+ * WHERE 只由 `列 = :占位符` / `列 = 数字` 合取项组成，且至少有一个非 header 来源的占位符，其值正是 INSERT/UPDATE 写进某列的同一个绑定
+ * （例如字典数据新增前先读“字典类型是否存在”：WHERE type = :body_dictType，INSERT 把 :body_dictType 写进 dict_type 列）。
+ * 采集观察到的是“读完之后继续写”；没命中的分支没有观察，所以生成代码是：命中才继续，没命中返回 501（NOT_PROVEN）且不写。
+ * 这条判断只覆盖“引用的父对象必须存在”这一种读法；若它其实是别表上的重名检查（命中就拒绝），方向会反——生成物里的缺口写明这一点。
+ * 返回 true/false；不满足一律 false。
+ */
+export function isReferenceExistenceRead(operation, readStatement) {
+  const sql = readStatement.parameterized_sql ?? "";
+  const select = /^\s*SELECT\s+(.*?)\s+FROM\s+`?(\w+)`?\s+WHERE\s/is.exec(sql);
+  if (!select || /[()]/.test(select[1])) return false;
+  const conjuncts = equalityConjuncts(sql);
+  if (!conjuncts) return false;
+  const writes = (operation.statements ?? []).filter((entry) => /^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(entry.parameterized_sql ?? ""));
+  const writtenTables = new Set(writes.map((write) => /^\s*(?:INSERT\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+`?(\w+)`?/i.exec(write.parameterized_sql ?? "")?.[1]?.toLowerCase()).filter(Boolean));
+  if (writtenTables.has(select[2].toLowerCase())) return false;
+  const sameBinding = (a, b) => a && b && a.source === b.source && a.source_path === b.source_path && (a.transform ?? null) === (b.transform ?? null);
+  const bindingOf = (order, placeholder) =>
+    (operation.parameter_bindings ?? []).find((binding) => binding.placeholder === placeholder && binding.statement_order === order);
+  let anchored = false;
+  for (const conjunct of conjuncts) {
+    if (conjunct.placeholder === null) continue;
+    const readBinding = bindingOf(readStatement.order, conjunct.placeholder);
+    if (!readBinding) return false;
+    const stored = writes.some((write) => {
+      const target = placeholderColumns(write.parameterized_sql).get(conjunct.placeholder);
+      return target && sameBinding(readBinding, bindingOf(write.order, conjunct.placeholder));
+    });
+    if (readBinding.source === "header") continue;
+    if (!stored) return false;
+    anchored = true;
   }
   return anchored;
 }

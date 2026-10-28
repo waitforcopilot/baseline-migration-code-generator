@@ -9,7 +9,7 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, isNestedConstantPath, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, isNestedConstantPath, isReferenceExistenceRead, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
 import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
@@ -317,6 +317,18 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
       const flag = (operation.response_derived_mappings ?? []).find((mapping) => mapping.source === "success_flag_constant");
       const serverNow = bindings.find((binding) => binding.transform === "server_now");
       const inTransaction = operation.transaction?.mode === "single_transaction";
+      const hasInsertOnly = statements.some((statement) => /^\s*(INSERT|REPLACE)\b/i.test(statement.parameterized_sql ?? "")) && !statements.some((statement) => /^\s*(UPDATE|DELETE)\b/i.test(statement.parameterized_sql ?? ""));
+      const referenceReads = hasInsertOnly ? statements.filter((statement) => statement.role === "read_before_write_role_unknown" && isReferenceExistenceRead(operation, statement)) : [];
+      if (referenceReads.length > 0) {
+        writer.addGap({
+          id: `G5-reference-check-direction-${operation.operation_id}`.slice(0, 120),
+          what: `写操作 ${operation.operation_id} 的写前读取 #${referenceReads.map((statement) => statement.order).join(", #")} 被当作“引用的对象必须存在”的检查。`,
+          why: "读的表不是本操作写的表，WHERE 的值正是 INSERT 写进某列的同一个请求字段（DERIVED）；Spec 只观察到读完之后继续写，没有观察读不到行时的响应，也没有观察结果集是否有行，所以“有行才继续”是推断，不是已证明的业务规则。生成代码：读到行才继续，读不到返回 501（NOT_PROVEN）且不执行写语句。",
+          impact: "若原系统这条读其实是别表上的重名检查（命中就拒绝），方向会反：生成代码在“引用的对象存在”时写入，而原系统会拒绝。",
+          owner_stage: "spec-analyzer（补证读取结果）/ collector（补采读不到行的分支）",
+          blocking: false,
+        });
+      }
       const hasPreRead = statements.some((statement) => !/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.parameterized_sql ?? ""));
       const uncheckedFields = [...bodyFieldPlan(operation, columnSchema)].filter(([, info]) => info.lengthUnchecked).map(([path]) => path);
       writer.addGap({

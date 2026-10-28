@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
-import { emitRouteFile, isDuplicateCheckRead, refusalReasons } from "../src/adapters/nextjs-mysql/emit-route.mjs";
+import { emitRouteFile, isDuplicateCheckRead, isReferenceExistenceRead, refusalReasons } from "../src/adapters/nextjs-mysql/emit-route.mjs";
 
 const SESSION = { user_id: { source: "request_header", header: "x-session-user-id" } };
 const NOW = { tolerance_ms: 2000, db_wall_clock_utc_offset_minutes: 480, utc_offset_evidence_level: "DERIVED" };
@@ -291,4 +291,27 @@ test("修改自身排除不适用：create 与选择列表不含 id 时保持原
   const noId = emit(postUpdateOperation({ readSql: "SELECT name, code FROM t WHERE deleted = 0 AND (code = :body_code) AND tenant_id = :header_tenant_id" }), "PUT").source;
   assert.ok(noId.includes("if (rows0.length > 0) {"));
   assert.ok(!noId.includes("命中行就是被修改的行自身"));
+});
+
+test("引用存在性检查：读别表、WHERE 值正是 INSERT 写进某列的同一请求字段 → 允许生成；命中才继续，没命中 501 且不写", async () => {
+  const operation = createOperation({ readSql: "SELECT id, name FROM t_parent WHERE kind = :body_name AND deleted = 0" });
+  // t_parent 不是本操作写的表（INSERT 写 t），:body_name 被 INSERT 写进 t 的某列
+  assert.equal(isReferenceExistenceRead(operation, operation.statements[0]), true);
+  assert.equal(isDuplicateCheckRead(operation, operation.statements[0]), false);
+  assert.ok(!refusalReasons(operation, API.create, { sessionUserHeader: "x-session-user-id" }).some((reason) => /方向判定不了/.test(reason)));
+  const { source, refused } = emit(operation, "POST");
+  assert.equal(refused.length, 0);
+  assert.match(source, /absence response not observed/);
+  // 反例：读的是本操作写的表（同表）、WHERE 值不是被写入的字段、聚合、header-only
+  const same = createOperation({ readSql: "SELECT id FROM t WHERE parent = :body_parentId" });
+  assert.equal(isReferenceExistenceRead(same, same.statements[0]), false);
+  for (const sql of [
+    "SELECT id FROM t_parent WHERE kind = :body_other",
+    "SELECT COUNT(*) AS total FROM t_parent WHERE kind = :body_name",
+    "SELECT id FROM t_parent WHERE tenant_id = :header_tenant_id",
+    "SELECT id FROM t_parent WHERE kind LIKE :body_name",
+  ]) {
+    const op = createOperation({ readSql: sql });
+    assert.equal(isReferenceExistenceRead(op, op.statements[0]), false, sql);
+  }
 });
