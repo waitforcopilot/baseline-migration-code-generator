@@ -219,3 +219,76 @@ test("单 INSERT 且无前置读：生成物不含任何读守卫", () => {
   assert.deepEqual(refused, []);
   assert.ok(!/duplicate response|absence response|runQuery\(/.test(source.replace(/import[^\n]*\n/g, "")));
 });
+
+// ---- 修改自身排除：选择列表含 id 且 UPDATE 以 body.id 定位 ----
+const POST_DUP = "SELECT id, name, code FROM t WHERE deleted = 0 AND (code = :body_code) AND tenant_id = :header_tenant_id";
+const codeB = (order) => b(order, { source: "body", source_path: "code", placeholder: "body_code" });
+
+function postUpdateOperation({ readSql = POST_DUP } = {}) {
+  return base(
+    "update",
+    [
+      { order: 0, role: "read_before_write_role_unknown", parameterized_sql: readSql },
+      {
+        order: 1,
+        role: "write",
+        parameterized_sql: "UPDATE t SET code = :body_code, update_time = :server_now WHERE id = :body_id AND deleted = 0 AND tenant_id = :header_tenant_id",
+      },
+    ],
+    [codeB(0), tenant(0), codeB(1), nowB(1), idB(1), tenant(1)],
+    { target_json_path: "data", source: "success_flag_constant", value: true, sample_count: 1, evidence_level: "OBSERVED" },
+  );
+}
+
+test("修改自身排除：update 且选择列表含 id → 生成的守卫排除自身并带 DERIVED 注释", () => {
+  const { source, refused } = emit(postUpdateOperation(), "PUT");
+  assert.deepEqual(refused, []);
+  assert.ok(source.includes('rows0.filter((row) => String(row["id"]) !== String(body["id"])).length > 0'), source);
+  assert.ok(source.includes("命中行就是被修改的行自身不算重复（DERIVED：Run-134 观察到编码不变的修改成功"));
+  assert.ok(!/if \(rows0\.length > 0\)/.test(source));
+});
+
+test("修改自身排除：只命中自身 → 继续写；命中其他行 → 仍 501 且 0 次写", async () => {
+  const { source } = emit(postUpdateOperation(), "PUT");
+  const body = { id: 97, code: "c1" };
+  let loaded = await load(source, [[{ id: 97, name: "n", code: "c1" }]]);
+  try {
+    const response = await loaded.route.PUT(request("PUT", body));
+    assert.equal(response.status, 200);
+    assert.deepEqual(loaded.db.calls.map((call) => call.kind), ["query", "write"]);
+  } finally {
+    loaded.cleanup();
+  }
+  // id 以字符串形式返回也算自身
+  loaded = await load(source, [[{ id: "97" }]]);
+  try {
+    assert.equal((await loaded.route.PUT(request("PUT", body))).status, 200);
+  } finally {
+    loaded.cleanup();
+  }
+  loaded = await load(source, [[{ id: 8, code: "c1" }]]);
+  try {
+    const response = await loaded.route.PUT(request("PUT", body));
+    assert.equal(response.status, 501);
+    assert.equal((await response.json()).error, "duplicate response not observed");
+    assert.deepEqual(loaded.db.calls.map((call) => call.kind), ["query"]);
+  } finally {
+    loaded.cleanup();
+  }
+  // 自身 + 其他行同时命中 → 仍重复
+  loaded = await load(source, [[{ id: 97 }, { id: 8 }]]);
+  try {
+    assert.equal((await loaded.route.PUT(request("PUT", body))).status, 501);
+  } finally {
+    loaded.cleanup();
+  }
+});
+
+test("修改自身排除不适用：create 与选择列表不含 id 时保持原守卫", () => {
+  const create = emit(createOperation(), "POST").source;
+  assert.ok(create.includes("if (rows0.length > 0) {"));
+  assert.ok(!create.includes("命中行就是被修改的行自身"));
+  const noId = emit(postUpdateOperation({ readSql: "SELECT name, code FROM t WHERE deleted = 0 AND (code = :body_code) AND tenant_id = :header_tenant_id" }), "PUT").source;
+  assert.ok(noId.includes("if (rows0.length > 0) {"));
+  assert.ok(!noId.includes("命中行就是被修改的行自身"));
+});

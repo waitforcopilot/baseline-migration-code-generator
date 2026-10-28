@@ -764,6 +764,26 @@ export function isDuplicateCheckRead(operation, readStatement) {
 }
 
 /**
+ * UPDATE 操作里的重名检查：若检查 SELECT 的选择列表含 id 列，且该操作的 UPDATE 以 `id = :x` 定位、:x 来自请求体，
+ * 则命中行里 id 等于请求自己那一行的不算重复。返回 {column, expression} 或 null（不满足即保持原守卫）。
+ */
+function duplicateSelfExclusion(operation, readStatement, uses) {
+  const select = /^\s*SELECT\s+(.*?)\s+FROM\s/is.exec(readStatement.parameterized_sql ?? "");
+  if (!select) return null;
+  const selected = splitTopLevel(select[1]).map((item) => item.replace(/`/g, "").trim().toLowerCase());
+  if (!selected.includes("id")) return null;
+  const update = (operation.statements ?? []).find((entry) => /^\s*UPDATE\b/i.test(entry.parameterized_sql ?? ""));
+  if (!update) return null;
+  const idConjunct = equalityConjuncts(update.parameterized_sql)?.find((entry) => entry.column === "id" && entry.placeholder);
+  if (!idConjunct) return null;
+  const binding = (operation.parameter_bindings ?? []).find(
+    (entry) => entry.placeholder === idConjunct.placeholder && entry.statement_order === update.order,
+  );
+  if (!binding || binding.source !== "body" || !binding.source_path || binding.transform) return null;
+  return { column: "id", expression: bodyRef(binding.source_path, uses) };
+}
+
+/**
  * 每个 body 字段对应的列信息（来自写语句 + database-schema 的列声明）。
  * columnSchema: Map<"table.column", { data_type, not_null }>。
  * 返回 Map<path, { column, length|null, nullable, checked }>：
@@ -952,9 +972,14 @@ function pushAbsenceCheck(lines, rowsVariable, listVariable = null, inTransactio
  * 不编造业务体：501 + 契约未观察，且不执行写语句。
  * inTransaction：路由在 withTransaction 里时，501 以 Rollback 返回，由 withTransaction 先回滚、再释放连接。
  */
-function pushDuplicateCheck(lines, rowsVariable, inTransaction = false) {
+function pushDuplicateCheck(lines, rowsVariable, inTransaction = false, selfExclusion = null) {
   const [open, close] = inTransaction ? ["new Rollback(Response.json(", "))"] : ["Response.json(", ")"];
-  lines.push(`    if (${rowsVariable}.length > 0) {`);
+  if (selfExclusion) {
+    lines.push(`    // 命中行就是被修改的行自身不算重复（DERIVED：Run-134 观察到编码不变的修改成功；结果集不可见，行为仍未在重复分支上观察）。`);
+    lines.push(`    if (${rowsVariable}.filter((row) => String(row[${JSON.stringify(selfExclusion.column)}]) !== String(${selfExclusion.expression})).length > 0) {`);
+  } else {
+    lines.push(`    if (${rowsVariable}.length > 0) {`);
+  }
   lines.push(`      return ${open}`);
   lines.push(`        { error: "duplicate response not observed", evidence_level: "NOT_PROVEN", reason: "the Spec observed this pre-write check matching no row; it has no observation of the response when a row matches" },`);
   lines.push(`        { status: 501 },`);
@@ -1186,7 +1211,7 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
         readIndexByOrder.set(statement.order, index);
         if (hasWrite) {
           // 写之前的 SELECT（角色未证明）没有返回行时不执行写语句，也不假装成功。
-          if (isDuplicateCheckRead(operation, statement)) pushDuplicateCheck(lines, `rows${index}`, inTransaction);
+          if (isDuplicateCheckRead(operation, statement)) pushDuplicateCheck(lines, `rows${index}`, inTransaction, duplicateSelfExclusion(operation, statement, uses));
           else pushAbsenceCheck(lines, `rows${index}`, rendered.listVars[0] ?? null, inTransaction);
         }
       }
