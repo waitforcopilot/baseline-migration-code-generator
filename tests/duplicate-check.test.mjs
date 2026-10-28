@@ -315,3 +315,29 @@ test("引用存在性检查：读别表、WHERE 值正是 INSERT 写进某列的
     assert.equal(isReferenceExistenceRead(op, op.statements[0]), false, sql);
   }
 });
+
+test("引用存在性检查（运行时）：读到行 → 继续写并返回生成主键；读不到 → 501 且 0 次写", async () => {
+  const operation = createOperation({ readSql: "SELECT id, name FROM t_parent WHERE kind = :body_name AND deleted = 0" });
+  const { source, refused } = emit(operation, "POST");
+  assert.deepEqual(refused, []);
+  // 命中：引用的对象存在 → 写
+  let loaded = await load(source, [[{ id: 7, name: "p" }]]);
+  try {
+    const response = await loaded.route.POST(request("POST", { parentId: 0, name: "p" }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { code: 0, msg: "", data: 96 });
+    assert.deepEqual(loaded.db.calls.map((call) => call.kind), ["query", "write"]);
+  } finally {
+    loaded.cleanup();
+  }
+  // 没命中：引用的对象不存在 → 501，不写
+  loaded = await load(source, [[]]);
+  try {
+    const response = await loaded.route.POST(request("POST", { parentId: 0, name: "missing" }));
+    assert.equal(response.status, 501);
+    assert.equal((await response.json()).evidence_level, "NOT_PROVEN");
+    assert.deepEqual(loaded.db.calls.map((call) => call.kind), ["query"]);
+  } finally {
+    loaded.cleanup();
+  }
+});
