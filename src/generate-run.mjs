@@ -9,7 +9,7 @@ import { PACKAGE_STATUS, PACKAGE_TYPES, PackageWriter, gitCommitOf, gitWorktreeD
 import { readJson } from "./lib/redact.mjs";
 import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
-import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
+import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, isNestedConstantPath, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
 import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
@@ -381,6 +381,17 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
           "写前读取返回的行数必须等于请求元素数才继续写；0 行或部分存在（部分不存在/已删）都返回 501 且不执行写语句，不做部分写。",
         impact: "与目标在空/重复/超长/部分存在时的行为可能不同；未观察一律不假装一致。",
         owner_stage: "collector（补采列表参数的边界）/ spec-analyzer",
+        blocking: false,
+      });
+    }
+    const nestedConstantPaths = Object.keys(operation.response_envelope?.constants ?? {}).filter(isNestedConstantPath);
+    if (nestedConstantPaths.length > 0) {
+      writer.addGap({
+        id: `G3-nested-constant-not-emitted-${operation.operation_id}`.slice(0, 120),
+        what: `操作 ${operation.operation_id} 的 Spec 记录了嵌套路径常量：${nestedConstantPaths.join(", ")}。`,
+        why: "这些常量来自有限次观察，不能断言恒定，也不是由数据库行映射得到的字段；生成器只输出顶层信封常量（如 code、msg），嵌套路径常量不写入响应。",
+        impact: "生成的响应不包含这些字段；若目标响应确有这些字段，需要补采多样本或在 Spec 中给出映射。",
+        owner_stage: "spec-analyzer / collector（补采多样本）",
         blocking: false,
       });
     }

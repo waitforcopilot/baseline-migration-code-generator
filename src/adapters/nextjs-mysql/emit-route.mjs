@@ -991,6 +991,10 @@ function pushDuplicateCheck(lines, rowsVariable, inTransaction = false, selfExcl
  * 生成一个 Route Handler 文件。
  * @returns {{ source: string, refused: Array }}
  */
+export function isNestedConstantPath(key) {
+  return key.includes(".") || key.includes("[");
+}
+
 export function emitRouteFile({ method, operations, apiById, refusedOperations = [], session = null, columnSchema = new Map(), listMaxElements = DEFAULT_LIST_MAX_ELEMENTS }) {
   const bodies = [];
   const refused = [];
@@ -1229,7 +1233,9 @@ export function emitRouteFile({ method, operations, apiById, refusedOperations =
 
     lines.push(`    return Response.json({`);
     // 信封常量（code/msg）来自观察到的样本，逐字写出。
+    // 只写顶层键；嵌套路径（含 . 或 [）的常量不写，由 generate-run 记非阻断缺口。
     for (const [key, value] of Object.entries(operation.response_envelope?.constants ?? {})) {
+      if (isNestedConstantPath(key)) continue;
       lines.push(`      ${JSON.stringify(key)}: ${JSON.stringify(value)},`);
     }
     if (generatedKey) {
