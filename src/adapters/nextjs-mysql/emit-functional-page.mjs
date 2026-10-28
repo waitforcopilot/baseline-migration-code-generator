@@ -432,9 +432,10 @@ export function emitFunctionalPage({
         const example = exampleOf(parameter);
         let kind = "text";
         if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
+        else if (binding?.transform === "boolean_to_bit") kind = "boolean";
         else if (parameter.type === "number") kind = "number";
         else if (isLongText(example)) kind = "textarea";
-        return [{ name: parameter.name, label: parameter.name, kind, sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number" }];
+        return [{ name: parameter.name, label: parameter.name, kind, sendAs: kind === "boolean" ? "boolean" : typeof example === "string" && kind === "datetime" ? "string" : "number" }];
       }
       // 带 applies_when 的数组（子表多行）：下标 > 0 的行是可选行，整行留空 → 请求体省略该行；行数不超过观察到的最大长度。
       const optionalArrays = nestedManual ? new Map() : statementAppliesPlan(dbOperation ?? {})?.arrays ?? new Map();
@@ -451,6 +452,7 @@ export function emitFunctionalPage({
         const example = valueAtSegments({ [parameter.name]: exampleOf(parameter) }, segments);
         let kind = "text";
         if (binding?.transform === "epoch_ms_to_mysql_datetime") kind = "datetime";
+        else if (binding?.transform === "boolean_to_bit") kind = "boolean";
         else if (typeof example === "number") kind = "number";
         else if (isLongText(example)) kind = "textarea";
         const optional = optionalOf(segments);
@@ -459,7 +461,7 @@ export function emitFunctionalPage({
           name: path,
           label,
           kind,
-          sendAs: typeof example === "string" && kind === "datetime" ? "string" : "number",
+          sendAs: kind === "boolean" ? "boolean" : typeof example === "string" && kind === "datetime" ? "string" : "number",
           path: segments,
           ...(optional ? { optionalGroup: optional.group } : {}),
         };
@@ -743,10 +745,22 @@ export const NESTED_BODY_HELPERS_OPTIONAL_SOURCE = NESTED_BODY_HELPERS_BASE
 `,
   );
 
+/** 含布尔字段（boolean_to_bit）时，在“不能为空”检查之前先把字符串 "true"/其它转成 JSON 布尔；没有布尔字段时原样返回。 */
+function withBooleanBody(source, hasBoolean) {
+  if (!hasBoolean) return source;
+  const marker = '    const raw = values[field.name] ?? "";\n    if (raw.trim() === "")';
+  if (!source.includes(marker)) throw new Error("withBooleanBody: 找不到 buildRequestBody 的空值检查位置");
+  return source.replace(
+    marker,
+    '    if (field.kind === "boolean") {\n      setAtPath(body, field.path ?? [field.name], values[field.name] === "true");\n      continue;\n    }\n' + marker,
+  );
+}
+
 function renderSource(config) {
   const j = (value) => JSON.stringify(value);
   const nested = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.path));
   const optionalRows = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.optionalGroup));
+  const hasBoolean = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.kind === "boolean"));
   const hasEdit = Boolean(config.update);
   const hasChildren = Boolean(config.update?.children?.length);
   const hasCreate = Boolean(config.create);
@@ -810,7 +824,7 @@ async function describeFailure(response: Response): Promise<string> {
   return \`HTTP \${response.status}：\${text.slice(0, 200)}\`;
 }
 ${nested ? `
-${optionalRows ? NESTED_BODY_HELPERS_OPTIONAL_SOURCE : NESTED_BODY_HELPERS_SOURCE}` : ""}
+${withBooleanBody(optionalRows ? NESTED_BODY_HELPERS_OPTIONAL_SOURCE : NESTED_BODY_HELPERS_SOURCE, hasBoolean)}` : ""}
 export default function Page() {
   const [rows, setRows] = useState<Row[]>([]);
 ${paged ? `  const [total, setTotal] = useState<number | null>(null);
@@ -913,7 +927,11 @@ ${hasForm ? (nested ? `
   function buildBody(fields: { name: string; kind: string; sendAs: string }[], values: Record<string, string>): Record<string, unknown> | null {
     const body: Record<string, unknown> = {};
     for (const field of fields) {
-      const raw = values[field.name] ?? "";
+${hasBoolean ? `      if (field.kind === "boolean") {
+        body[field.name] = values[field.name] === "true";
+        continue;
+      }
+` : ""}      const raw = values[field.name] ?? "";
       if (raw.trim() === "") {
         setMessage(\`字段 \${field.name} 不能为空\`);
         return null;
@@ -964,7 +982,11 @@ ${hasEdit ? `
       const values: Record<string, string> = {};
       for (const field of CONFIG.update.fields) {
         const value = ${nested ? "field.path ? valueAtPath(body.data, field.path) : body.data?.[field.name]" : "body.data?.[field.name]"};
-        values[field.name] = field.kind === "datetime" ? toLocalInput(value) : value === null || value === undefined ? "" : String(value);
+${hasBoolean ? `        if (field.kind === "boolean") {
+          values[field.name] = value === true || value === 1 || value === "1" || value === "true" ? "true" : "false";
+          continue;
+        }
+` : ""}        values[field.name] = field.kind === "datetime" ? toLocalInput(value) : value === null || value === undefined ? "" : String(value);
       }
 ${hasChildren ? `      // 子表读取回填：参数值是行主键；数组响应只取 [0]；读取失败/为空 → 该叶子保持空（可手工填）。
       for (const child of CONFIG.update.children ?? []) {
@@ -1060,7 +1082,9 @@ ${hasForm ? `      {form === null ? null : (
           {(form.mode === "create" ? ${hasCreate ? "CONFIG.create!.fields" : "[]"} : ${hasEdit ? "CONFIG.update!.fields" : "[]"}).map((field) => (
             <label key={field.name} style={{ display: "block" }}>
               {field.label}
-              {field.kind === "textarea" ? (
+              {${hasBoolean ? `field.kind === "boolean" ? (
+                <input data-field-input={field.name} type="checkbox" checked={form.values[field.name] === "true"} onChange={(event) => setForm({ ...form, values: { ...form.values, [field.name]: event.target.checked ? "true" : "false" } })} />
+              ) : ` : ""}field.kind === "textarea" ? (
                 <textarea data-field-input={field.name} value={form.values[field.name] ?? ""} onChange={(event) => setForm({ ...form, values: { ...form.values, [field.name]: event.target.value } })} />
               ) : (
                 <input
