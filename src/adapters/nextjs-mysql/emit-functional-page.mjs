@@ -128,7 +128,7 @@ function objectFields(dbOperation) {
  * 距离太远或有冲突的字段返回 null（调用方用字段名）。这是按位置的对应（DERIVED），不是按名字证明的。
  * 旧做法按字段序号逐个对表头，字段顺序与页面列序不同、或操作列夹在表头中间时会错位。
  */
-function observedHeaderTexts(componentsSpec, fields, paged = true) {
+function observedHeaderTexts(componentsSpec, fields, paged = true, listOperationIds = null) {
   const cellRe = paged ? /^data\.list\[\]\.([^.[\]]+)$/ : /^data\[\]\.([^.[\]]+)$/;
   const cellX = new Map();
   const headerRows = [];
@@ -137,6 +137,9 @@ function observedHeaderTexts(componentsSpec, fields, paged = true) {
     const labels = component.labels ?? [];
     for (const label of labels) {
       const match = label.data_binding?.bound ? cellRe.exec(label.data_binding.target_json_path ?? "") : null;
+      // 一页多张列表（如字典管理左右两表）时，只用绑定到本页驱动列表同一路径的单元格；绑定里没有操作信息的照旧使用。
+      const boundOps = [label.data_binding?.operation_id, ...(label.data_binding?.observed_in_operations ?? [])].filter(Boolean);
+      if (match && listOperationIds && boundOps.length > 0 && !boundOps.some((id) => listOperationIds.has(id))) continue;
       if (match && label.rect) cellX.set(match[1], [...(cellX.get(match[1]) ?? []), label.rect.x]);
     }
     const unbound = labels.filter((label) => !label.data_binding?.bound && label.data_binding?.reason === "no_matching_field_value" && label.rect);
@@ -303,7 +306,8 @@ export function emitFunctionalPage({
       "项目组架构（页面形态）/ spec-analyzer（补证树结构）",
     );
   }
-  const headerTexts = observedHeaderTexts(componentsSpec, fields, paged);
+  const listOperationIds = new Set(apiOperations.filter((api) => api.method === unfiltered.method && api.path_template === unfiltered.path_template).map((api) => api.operation_id));
+  const headerTexts = observedHeaderTexts(componentsSpec, fields, paged, listOperationIds);
   gap(
     headerTexts ? "G3-functional-header-text-by-position" : "G3-functional-header-text-by-field-name",
     "列头文案",

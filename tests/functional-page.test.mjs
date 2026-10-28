@@ -252,6 +252,10 @@ test("列头文案：按列表行已绑定单元格的横坐标对应表头；�
   const noCells = emit({}, { componentsSpec: spec([label("甲", 10), label("乙", 100), label("丙", 200)], []) });
   assert.deepEqual(config(noCells).columns.map((column) => column.label), ["id", "name", "birthday"]);
   assert.ok(gapIds(noCells).has("G3-functional-header-text-by-field-name"));
+  // 一页两张列表：另一张列表（别的操作）的同名字段单元格不参与
+  const otherCell = (path, x) => ({ text: "v", rect: { x, y: 300, width: 50, height: 20 }, data_binding: { bound: true, target_json_path: path, operation_id: "some-other-list" } });
+  const twoLists = emit({}, { componentsSpec: spec([label("编号", 12), label("名字", 112), label("出生年", 212), label("别表编号", 700)], [cell("data.list[].id", 10), cell("data.list[].name", 100), cell("data.list[].birthday", 200), otherCell("data.list[].id", 702), otherCell("data.list[].id", 703), otherCell("data.list[].id", 704)]) });
+  assert.deepEqual(config(twoLists).columns.map((column) => column.label), ["编号", "名字", "出生年"]);
   const sampleSpec = { components: [{ component_id: "row", is_dom_container: true, repeating_structure: { is_repeating: false }, labels: [{ text: "CAPTURED-SAMPLE", rect: { x: 1, y: 300, width: 5, height: 5 }, data_binding: { bound: false, reason: "value_equality_only_no_corroboration" } }] }] };
   assert.ok(!emit({}, { componentsSpec: sampleSpec }).source.includes("CAPTURED-SAMPLE"));
 });
