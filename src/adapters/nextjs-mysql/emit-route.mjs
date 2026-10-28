@@ -23,6 +23,7 @@ export const SUPPORTED_REQUEST_TRANSFORMS = new Set([
   "like_suffix",
   "epoch_ms_to_mysql_datetime",
   "iso8601_to_mysql_datetime",
+  "boolean_to_bit",
   "comma_list_to_in_list",
   "server_now",
   "page_offset",
@@ -267,6 +268,9 @@ export function refusalReasons(rawOperation, api = null, context = {}) {
     if (binding.transform && !SUPPORTED_REQUEST_TRANSFORMS.has(binding.transform) && binding.transform !== "last_insert_id_of_statement") {
       reasons.push(`请求侧 transform 未实现：${binding.transform}`);
     }
+    if (binding.transform === "boolean_to_bit" && binding.source !== "body") {
+      reasons.push(`请求侧 transform 未实现：boolean_to_bit 目前只支持 body 来源（收到 ${binding.source}）`);
+    }
     if (binding.transform === "iso8601_to_mysql_datetime" && binding.transform_args?.naive_wall_clock !== true) {
       reasons.push("请求侧 transform 未实现：iso8601_to_mysql_datetime 的带时区形态（仅实现 Spec 观察到的 naive_wall_clock 墙钟原样）");
     }
@@ -486,14 +490,25 @@ function bindingExpression(binding, index, ctx) {
           ? `(${bodyRef(binding.source_path, ctx.uses)} as BindValue)`
           : null;
   if (raw === null) return null;
-  if (binding.transform === "iso8601_to_mysql_datetime" || (binding.transform === "epoch_ms_to_mysql_datetime" && binding.source === "body")) {
+  if (
+    binding.transform === "iso8601_to_mysql_datetime" ||
+    binding.transform === "boolean_to_bit" ||
+    (binding.transform === "epoch_ms_to_mysql_datetime" && binding.source === "body")
+  ) {
     const applies = ctx.currentApplies;
     const key = `${binding.source}:${binding.source_path}:${index}:${binding.transform}:${applies ?? ""}`;
     if (!ctx.precomputed.has(key)) {
       const name = `dt${ctx.nextId++}_${identifier(binding.source_path)}`;
       ctx.precomputed.set(key, name);
       const before = ctx.validations.length;
-      if (binding.transform === "iso8601_to_mysql_datetime") {
+      if (binding.transform === "boolean_to_bit") {
+        ctx.validations.push(
+          `    if (typeof ${raw} !== "boolean") {`,
+          `      return Response.json({ error: "invalid body field", field: ${JSON.stringify(binding.source_path)}, reason: "expected a boolean" }, { status: 400 });`,
+          `    }`,
+          `    const ${name} = ${raw} ? 1 : 0;`,
+        );
+      } else if (binding.transform === "iso8601_to_mysql_datetime") {
         ctx.uses.naive = true;
         ctx.validations.push(
           `    const ${name} = parseNaiveDatetime(${raw});`,
@@ -514,8 +529,9 @@ function bindingExpression(binding, index, ctx) {
       if (applies) {
         // 条件语句的转换/校验只在该语句适用时做（let + if 包裹，其它长度的请求不会因另一行缺失而 400）。
         const block = ctx.validations.splice(before).map((line) => `  ${line}`);
-        block[0] = block[0].replace(/^(\s*)const (\w+) = /, "$1$2 = ");
-        ctx.validations.push(`    let ${name}: string | null = null;`, `    if (${applies}) {`, ...block, `    }`);
+        const first = block.findIndex((line) => new RegExp(`^\\s*const ${name} = `).test(line));
+        block[first] = block[first].replace(/^(\s*)const (\w+) = /, "$1$2 = ");
+        ctx.validations.push(`    let ${name}: ${binding.transform === "boolean_to_bit" ? "number" : "string"} | null = null;`, `    if (${applies}) {`, ...block, `    }`);
       }
     }
     return ctx.precomputed.get(key);

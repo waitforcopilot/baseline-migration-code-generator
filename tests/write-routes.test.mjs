@@ -690,3 +690,70 @@ http.createServer((req, res) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------- boolean_to_bit ----------------
+
+function bitCreateOperation() {
+  return {
+    operation_id: "create",
+    completeness: { binding_complete: true },
+    statements: [{ order: 0, role: "write", parameterized_sql: "INSERT INTO t (name, visible) VALUES (:body_name, :body_visible)" }],
+    parameter_bindings: [
+      binding({ source: "body", source_path: "name", placeholder: "body_name" }),
+      binding({ source: "body", source_path: "visible", placeholder: "body_visible", transform: "boolean_to_bit", transform_args: {} }),
+    ],
+    response_derived_mappings: [{ target_json_path: "data", source: "insert_generated_key", statement_order: 0, evidence_level: "OBSERVED" }],
+    response_envelope: { data_path: null, payload_path: "data", payload_kind: "scalar", constants: { code: 0, msg: "" } },
+    result_assembly: { root_statement_order: null },
+    transaction: { mode: "autocommit_each_statement", evidence_level: "DERIVED" },
+    pagination: { total_source: null },
+  };
+}
+
+test("boolean_to_bit：生成源码含布尔校验与 ? 1 : 0，且被支持（不拒绝）", () => {
+  const { source, refused } = emit(bitCreateOperation(), "POST");
+  assert.deepEqual(refused, []);
+  assert.match(source, /typeof \(body\["visible"\] as BindValue\) !== "boolean"/);
+  assert.match(source, /reason: "expected a boolean"/);
+  assert.match(source, /\(body\["visible"\] as BindValue\) \? 1 : 0/);
+});
+
+test("boolean_to_bit：true→1、false→0；字符串/数字/null 400，缺失 missing body field，均 0 次写", async () => {
+  const { source } = emit(bitCreateOperation(), "POST");
+  const { route, db, cleanup } = await load(source);
+  const post = (body) => route.POST(new Request("http://t/api/c", { method: "POST", headers: HEADERS, body: json(body) }));
+  try {
+    assert.equal((await post({ name: "a", visible: true })).status, 200);
+    assert.deepEqual(db.calls[0].args, ["a", 1]);
+    assert.equal((await post({ name: "b", visible: false })).status, 200);
+    assert.deepEqual(db.calls[1].args, ["b", 0]);
+    const before = db.calls.length;
+    for (const bad of ["true", 1, 0, null, {}]) {
+      const response = await post({ name: "c", visible: bad });
+      assert.equal(response.status, 400, JSON.stringify(bad));
+    }
+    const wrong = await post({ name: "c", visible: "true" });
+    assert.deepEqual(await wrong.json(), { error: "invalid body field", field: "visible", reason: "expected a boolean" });
+    const missing = await post({ name: "c" });
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).error, "missing body field");
+    assert.equal(db.calls.length, before, "非法请求不得执行 SQL");
+  } finally {
+    cleanup();
+  }
+});
+
+test("boolean_to_bit：非 body 来源拒绝；没有该 transform 的夹具生成物不含布尔校验", () => {
+  const op = bitCreateOperation();
+  op.parameter_bindings[1].source = "query";
+  assert.ok(refusalReasons(op, API.create, {}).some((reason) => /未实现.*boolean_to_bit/.test(reason)));
+  const plain = emit(createOperation(), "POST").source;
+  assert.ok(!/expected a boolean|\? 1 : 0/.test(plain));
+});
+
+test("未知请求侧 transform 仍被拒绝（回归）", () => {
+  const op = bitCreateOperation();
+  op.parameter_bindings[1].transform = "boolean_to_bit_typo";
+  assert.ok(refusalReasons(op, API.create, {}).some((reason) => /请求侧 transform 未实现：boolean_to_bit_typo/.test(reason)));
+  assert.equal(emit(op, "POST").source, null);
+});
