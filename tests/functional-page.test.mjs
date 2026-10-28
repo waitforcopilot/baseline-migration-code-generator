@@ -374,3 +374,30 @@ test("批量删除的参数名取自该操作的列表绑定 source_path（不�
   assert.equal(config(plain).batch, null);
   assert.ok(gapIds(plain).has("G3-functional-batch-delete-missing"));
 });
+
+test("一页里有别的资源的写操作（字典管理：列表是类型表，Spec 里先出现数据表的新增）：只取写本页列表那张表的写操作", () => {
+  const f = fixture();
+  const create = f.apiOperations.find((api) => api.operation_id === "create");
+  const createDb = f.databaseOperations.find((entry) => entry.operation_id === "create");
+  f.databaseOperations.find((entry) => entry.operation_id === "list").statements = [{ order: 0, parameterized_sql: "SELECT id, name FROM t WHERE tenant_id = :header_tenant_id LIMIT 20" }];
+  const otherApi = { ...create, operation_id: "other-create", path_template: "/api/other/create" };
+  const otherDb = JSON.parse(JSON.stringify(createDb));
+  otherDb.operation_id = "other-create";
+  otherDb.statements = otherDb.statements.map((statement) => ({ ...statement, parameterized_sql: statement.parameterized_sql.replace("INSERT INTO t ", "INSERT INTO t_other ") }));
+  const result = emitFunctionalPage({
+    ...f,
+    apiOperations: [otherApi, ...f.apiOperations],
+    databaseOperations: [otherDb, ...f.databaseOperations],
+    implementedOperationIds: ["other-create", ...(f.implementedOperationIds ?? f.apiOperations.map((api) => api.operation_id))],
+    routePath: "/p",
+    requestHeaderOverrides: { "x-session-user-id": "9001" },
+    sessionHeader: "x-session-user-id",
+  });
+  assert.equal(config(result).create.path, "/api/create");
+});
+
+test("列表表名取不到（旧 Spec 没有语句）时不过滤写操作（保持旧行为）", () => {
+  const f = fixture();
+  assert.equal(config(emit()).create.path, "/api/create");
+  assert.ok(!(f.databaseOperations.find((entry) => entry.operation_id === "list").statements ?? []).length);
+});

@@ -327,7 +327,15 @@ export function emitFunctionalPage({
   // 以主 INSERT 生成键填充的外键列）不是主表对象读，先排除；剩下的按“返回字段与列表字段重合数”取唯一最高，
   // 并列最高 → 不猜，记缺口、不选。
   const objectReads = apis.filter((api) => api.method === "GET" && db.get(api.operation_id)?.response_envelope?.payload_kind === "object" && (db.get(api.operation_id)?.response_envelope?.data_path ?? null) === null && queryParams(api).length === 1);
-  const createForLinks = apis.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null;
+  // 写操作只取“写本页列表那张表”的：一页的 Spec 里可能有别的资源的写操作（字典管理页同时有字典类型与字典数据的增删改，
+  // 列表是类型表时，旧做法按出现顺序取到数据表的 create/update/delete）。列表表名取不到时不过滤（保持旧行为）。
+  const listTable = readTableOf(listDb);
+  const writesListTable = (api) => {
+    if (!listTable) return true;
+    return (db.get(api.operation_id)?.statements ?? []).some((statement) => /^\s*(INSERT|REPLACE|UPDATE|DELETE)\b/i.test(statement.parameterized_sql ?? "") && tableOfStatement(statement.parameterized_sql) === listTable);
+  };
+  const writeCandidates = apis.filter(writesListTable);
+  const createForLinks = writeCandidates.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null;
   const childLinks = childLinksOf(createForLinks ? db.get(createForLinks.operation_id) : null);
   const paramColumnOf = (api) => {
     const dbOperation = db.get(api.operation_id);
@@ -364,12 +372,12 @@ export function emitFunctionalPage({
   const requestHeaders = {};
   const usedDbOperations = [listDb, getDb].filter(Boolean);
   const writeApis = {
-    create: apis.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null,
-    update: apis.find((api) => /^(PUT|PATCH)$/.test(api.method) && bodyParams(api).length > 0) ?? null,
+    create: writeCandidates.find((api) => api.method === "POST" && (db.get(api.operation_id)?.response_derived_mappings ?? []).some((mapping) => mapping.source === "insert_generated_key" && mapping.evidence_level === "OBSERVED")) ?? null,
+    update: writeCandidates.find((api) => /^(PUT|PATCH)$/.test(api.method) && bodyParams(api).length > 0) ?? null,
     remove: null,
     batch: null,
   };
-  const deletes = apis.filter((api) => api.method === "DELETE" && queryParams(api).length === 1);
+  const deletes = writeCandidates.filter((api) => api.method === "DELETE" && queryParams(api).length === 1);
   for (const api of deletes) {
     // 批量删除 = 该操作有 Spec 的列表绑定（kind list，如 comma_list_to_in_list）；参数名取列表绑定的 source_path。
     const listBinding = (db.get(api.operation_id)?.parameter_bindings ?? []).find((binding) => binding.source === "query" && binding.kind === "list");
