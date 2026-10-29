@@ -216,6 +216,8 @@ export function emitFunctionalPage({
   routePath,
   requestHeaderOverrides = {},
   sessionHeader = null,
+  scope = null,
+  detailLink = null,
 }) {
   const deviations = [];
   const gap = (id, text, note, impact = "页面在这一处缺少对应功能或说明。", owner_stage = "code-generator / spec-analyzer") =>
@@ -233,10 +235,14 @@ export function emitFunctionalPage({
       api.method === "GET" &&
       queryParams(api).some((parameter) => parameter.behavior === "pagination_page") &&
       queryParams(api).some((parameter) => parameter.behavior === "pagination_size") &&
-      db.get(api.operation_id)?.response_envelope?.data_path === "data.list",
+      db.get(api.operation_id)?.response_envelope?.data_path === "data.list" &&
+      (!scope || api.path_template === scope.pathTemplate),
   );
   const pagingNames = (api) => queryParams(api).filter((parameter) => parameter.behavior === "pagination_page" || parameter.behavior === "pagination_size").map((parameter) => parameter.name);
-  let unfiltered = listCandidates.find((api) => shapeOf(api).length === pagingNames(api).length);
+  // 从表子页面（scope）：驱动形状是“分页参数 + 关联参数”，关联参数的值来自页面地址（由主页面行链接带入）。
+  let unfiltered = scope
+    ? listCandidates.find((api) => { const extra = shapeOf(api).filter((name) => !pagingNames(api).includes(name)); return extra.length === 1 && extra[0] === scope.linkParam; })
+    : listCandidates.find((api) => shapeOf(api).length === pagingNames(api).length);
   let paged = true;
   // 无分页列表：GET、没有任何 query 参数、响应 data 是数组（payload_kind=array 且 data_path=data）。
   const isFlatArrayRead = (api) =>
@@ -245,7 +251,7 @@ export function emitFunctionalPage({
     db.get(api.operation_id)?.response_envelope?.payload_kind === "array" &&
     db.get(api.operation_id)?.response_envelope?.data_path === "data";
   const flatSiblings = (api) => apis.filter((other) => isFlatArrayRead(other) && other.path_template === api.path_template && other.method === api.method);
-  if (!unfiltered) {
+  if (!unfiltered && !scope) {
     const flatCandidates = apis.filter((api) => isFlatArrayRead(api) && queryParams(api).length === 0 && dataListFields(db.get(api.operation_id), false).length > 0);
     // 多个无参数数组读（不同路径）时，取同路径带过滤形状最多者；仍并列 → 不猜，拒绝。
     const best = Math.max(-1, ...flatCandidates.map((api) => flatSiblings(api).length));
@@ -422,19 +428,22 @@ export function emitFunctionalPage({
     const paging = new Set(pagingNames(api));
     const extra = names.filter((name) => !paging.has(name));
     shapes.push(extra);
-    if (extra.length !== 1) continue;
-    const parameter = queryParams(api).find((entry) => entry.name === extra[0]);
+    const visible = scope ? extra.filter((name) => name !== scope.linkParam) : extra;
+    if (visible.length !== 1) continue;
+    if (scope && !extra.includes(scope.linkParam)) continue;
+    const only = visible[0];
+    const parameter = queryParams(api).find((entry) => entry.name === only);
     const dbOperation = db.get(api.operation_id);
-    const count = (dbOperation?.parameter_bindings ?? []).filter((binding) => binding.source === "query" && binding.source_path === extra[0] && binding.statement_order === (dbOperation.parameter_bindings.find((entry) => entry.source === "query" && entry.source_path === extra[0])?.statement_order)).length || 1;
+    const count = (dbOperation?.parameter_bindings ?? []).filter((binding) => binding.source === "query" && binding.source_path === only && binding.statement_order === (dbOperation.parameter_bindings.find((entry) => entry.source === "query" && entry.source_path === only)?.statement_order)).length || 1;
     const examples = [...new Set((parameter.examples ?? []).map((value) => String(value)))];
     let kind = "text";
     if (count > 1) kind = "multi";
     else if (parameter.type === "number" && examples.length >= 2) kind = "select";
     else if (parameter.type === "number") kind = "number";
-    filterDefs.push({ name: extra[0], kind, count, options: kind === "select" ? examples : [] });
+    filterDefs.push({ name: only, kind, count, options: kind === "select" ? examples : [] });
   }
   const comboShapes = [];
-  for (const extra of shapes.filter((entry) => entry.length > 1)) {
+  for (const extra of shapes.filter((entry) => (scope ? entry.filter((name) => name !== scope.linkParam) : entry).length > 1)) {
     const label = [...extra].sort().join(",");
     if (!comboShapes.includes(label)) comboShapes.push(label);
   }
@@ -475,7 +484,9 @@ export function emitFunctionalPage({
         else if (binding?.transform === "boolean_to_bit") kind = "boolean";
         else if (parameter.type === "number") kind = "number";
         else if (isLongText(example)) kind = "textarea";
-        return [{ name: parameter.name, label: parameter.name, kind, sendAs: kind === "boolean" ? "boolean" : typeof example === "string" && kind === "datetime" ? "string" : "number" }];
+        // 采集里观察到过空字符串（如字典数据修改时的 colorType: ""）的字段，页面允许留空并原样发送空串。
+        const allowEmpty = kind === "text" && (parameter.examples ?? [parameter.example]).some((value) => value === "");
+        return [{ name: parameter.name, label: parameter.name, kind, sendAs: kind === "boolean" ? "boolean" : typeof example === "string" && kind === "datetime" ? "string" : "number", ...(allowEmpty ? { allowEmpty: true } : {}) }];
       }
       // 带 applies_when 的数组（子表多行）：下标 > 0 的行是可选行，整行留空 → 请求体省略该行；行数不超过观察到的最大长度。
       const optionalArrays = nestedManual ? new Map() : statementAppliesPlan(dbOperation ?? {})?.arrays ?? new Map();
@@ -681,6 +692,9 @@ export function emitFunctionalPage({
     remove: remove && { path: remove.api.path_template, param: remove.param },
     batch: batch && { path: batch.api.path_template, param: batch.param, separator: batch.separator },
   };
+  // 从表子页面：关联参数固定取页面地址上的值；主页面：每行带一个“查看从表”的链接（只在检测到主从关联时出现）。
+  if (scope) config.pinned = { name: scope.linkParam };
+  if (detailLink) config.detailLink = detailLink;
   const controls = paged ? ["search", "reset", "page-prev", "page-next", "page-input"] : ["search", "reset"];
   if (config.create) controls.push("create", "create-submit");
   if (config.update) controls.push("edit", "edit-submit");
@@ -801,6 +815,7 @@ function renderSource(config) {
   const nested = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.path));
   const optionalRows = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.optionalGroup));
   const hasBoolean = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.kind === "boolean"));
+  const hasAllowEmpty = [config.create, config.update].some((entry) => entry?.fields.some((field) => field.allowEmpty));
   const hasEdit = Boolean(config.update);
   const hasChildren = Boolean(config.update?.children?.length);
   const hasCreate = Boolean(config.create);
@@ -809,13 +824,15 @@ function renderSource(config) {
   const hasBatch = Boolean(config.batch);
   const hasWrite = hasForm || hasDelete || hasBatch;
   const paged = config.list.pageParam !== undefined;
+  const pinned = config.pinned ?? null;
+  const detailLink = config.detailLink ?? null;
   return `"use client";
 // GENERATED from this run's Spec package by @baseline/code-generator（frontend.mode = functional）。
 // 功能性页面：由已生成的后端操作派生，不求页面效果还原。不要手改 —— 需要修改请改 Spec/架构输入并重新生成。
 import { useCallback, useEffect, useState } from "react";
 
 type Row = Record<string, unknown>;
-type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""}${optionalRows ? "; optionalGroup?: string" : ""} };
+type Field = { name: string; label: string; kind: string; sendAs: string${nested ? "; path?: (string | number)[]" : ""}${optionalRows ? "; optionalGroup?: string" : ""}${hasAllowEmpty ? "; allowEmpty?: boolean" : ""} };
 type Filter = { name: string; kind: string; count: number; options: string[] };
 type Config = {
   list: ${paged ? "{ path: string; pageParam: string; sizeParam: string; pageSize: number; firstPage: number; hasTotal: boolean }" : "{ path: string }"};
@@ -827,7 +844,7 @@ type Config = {
   create: { path: string; fields: Field[] } | null;
   update: { path: string; method: string; idField: string; fields: Field[]${hasChildren ? "; children?: { path: string; param: string; array: boolean; fields: { name: string; key: string }[] }[]" : ""} } | null;
   remove: { path: string; param: string } | null;
-  batch: { path: string; param: string; separator: string } | null;
+  batch: { path: string; param: string; separator: string } | null;${pinned ? "\n  pinned: { name: string };" : ""}${detailLink ? "\n  detailLink: { route: string; field: string; param: string; label: string };" : ""}
 };
 
 const CONFIG: Config = ${j({
@@ -841,6 +858,8 @@ const CONFIG: Config = ${j({
     update: config.update,
     remove: config.remove,
     batch: config.batch,
+    ...(pinned ? { pinned } : {}),
+    ...(detailLink ? { detailLink } : {}),
   })};
 // 请求头：Spec 观察到的 header 绑定默认值（不是登录态）；写操作的会话头是架构输入里的配置值（不是登录用户）。
 const HEADERS: Record<string, string> = ${j(config.headers)};
@@ -863,20 +882,31 @@ async function describeFailure(response: Response): Promise<string> {
   const text = await response.text().catch(() => "");
   return \`HTTP \${response.status}：\${text.slice(0, 200)}\`;
 }
-${nested ? `
+${pinned ? `
+/** 从表子页面：关联参数的值取自页面地址（主页面行链接带入）；没有时不发列表请求。 */
+function pinnedValue(): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get(CONFIG.pinned.name) ?? "";
+}
+` : ""}${nested ? `
 ${withBooleanBody(optionalRows ? NESTED_BODY_HELPERS_OPTIONAL_SOURCE : NESTED_BODY_HELPERS_SOURCE, hasBoolean)}` : ""}
 export default function Page() {
   const [rows, setRows] = useState<Row[]>([]);
 ${paged ? `  const [total, setTotal] = useState<number | null>(null);
   const [page, setPage] = useState<number>(CONFIG.list.firstPage);
 ` : ""}  const [draft, setDraft] = useState<Record<string, string[]>>({});
-  const [applied, setApplied] = useState<Record<string, string[]>>({});
+  const [applied, setApplied] = useState<Record<string, string[]>>(${pinned ? "() => ({ [CONFIG.pinned.name]: [pinnedValue()] })" : "{}"});
   const [message, setMessage] = useState<string | null>(null);
 ${hasForm ? `  const [form, setForm] = useState<{ mode: "create" | "edit"; id?: unknown; values: Record<string, string> } | null>(null);` : ""}
 ${hasBatch ? `  const [selected, setSelected] = useState<string[]>([]);` : ""}
 
   const load = useCallback(async (${paged ? "targetPage: number, " : ""}filters: Record<string, string[]>) => {
-    const params = new URLSearchParams();
+${pinned ? `    if (!(filters[CONFIG.pinned.name] ?? [""])[0]) {
+      setMessage(\`请从主页面选择一行（地址里缺少 \${CONFIG.pinned.name}）\`);
+      setRows([]);
+      return;
+    }
+` : ""}    const params = new URLSearchParams();
 ${paged ? `    params.set(CONFIG.list.pageParam, String(targetPage));
     params.set(CONFIG.list.sizeParam, String(CONFIG.list.pageSize));
 ` : ""}    for (const [name, values] of Object.entries(filters)) for (const value of values) params.append(name, value);
@@ -916,7 +946,8 @@ ${paged ? `      const body = (await response.json()) as { data?: { list?: Row[]
       }
       filled[filter.name] = values;
     }
-    const key = Object.keys(filled).sort().join(",");
+${pinned ? `    filled[CONFIG.pinned.name] = [pinnedValue()];
+` : ""}    const key = Object.keys(filled).sort().join(",");
     if (!CONFIG.shapes.some((shape) => shape.join(",") === key)) {
       setMessage(\`没有与查询条件（\${key === "" ? "空" : key}）对应的已生成请求形状，未发送请求\`);
       return;
@@ -928,7 +959,7 @@ ${paged ? `    setPage(CONFIG.list.firstPage);
 
   function reset() {
     setDraft({});
-    setApplied({});
+    setApplied(${pinned ? "{ [CONFIG.pinned.name]: [pinnedValue()] }" : "{}"});
     setMessage(null);
 ${paged ? `    setPage(CONFIG.list.firstPage);
 ` : ""}  }
@@ -964,7 +995,7 @@ ${hasForm ? (nested ? `
     return result.body;
   }
 ` : `
-  function buildBody(fields: { name: string; kind: string; sendAs: string }[], values: Record<string, string>): Record<string, unknown> | null {
+  function buildBody(fields: { name: string; kind: string; sendAs: string${hasAllowEmpty ? "; allowEmpty?: boolean" : ""} }[], values: Record<string, string>): Record<string, unknown> | null {
     const body: Record<string, unknown> = {};
     for (const field of fields) {
 ${hasBoolean ? `      if (field.kind === "boolean") {
@@ -972,7 +1003,7 @@ ${hasBoolean ? `      if (field.kind === "boolean") {
         continue;
       }
 ` : ""}      const raw = values[field.name] ?? "";
-      if (raw.trim() === "") {
+      if (raw.trim() === ""${hasAllowEmpty ? " && !field.allowEmpty" : ""}) {
         setMessage(\`字段 \${field.name} 不能为空\`);
         return null;
       }
@@ -1082,7 +1113,8 @@ ${hasBatch ? `
   }
 ` : ""}
   return (
-    <main data-generated-page=${j(config.routePath)} data-mode="functional">
+    <main data-generated-page=${j(config.routePath)} data-mode="functional">${pinned ? `
+      <div data-testid="pinned">{CONFIG.pinned.name} = {applied[CONFIG.pinned.name]?.[0] ?? ""}</div>` : ""}
       <form data-testid="query-form" onSubmit={(event) => { event.preventDefault(); search(); }}>
         {CONFIG.filters.map((filter) => (
           <label key={filter.name} style={{ marginRight: 8 }}>
@@ -1113,7 +1145,7 @@ ${hasBatch ? `
         ))}
         <button type="submit" data-testid="search" data-action="search">查询</button>
         <button type="button" data-testid="reset" data-action="reset" onClick={reset}>重置</button>
-${hasCreate ? `        <button type="button" data-testid="create" data-action="create" onClick={() => setForm({ mode: "create", values: {} })}>新增</button>` : ""}
+${hasCreate ? `        <button type="button" data-testid="create" data-action="create" onClick={() => setForm({ mode: "create", values: ${pinned ? "{ [CONFIG.pinned.name]: pinnedValue() }" : "{}"} })}>新增</button>` : ""}
 ${hasBatch ? `        <button type="button" data-testid="batch-delete" data-action="batch-delete" onClick={() => void removeSelected()} disabled={selected.length === 0}>批量删除</button>` : ""}
       </form>
       {message === null ? null : <div data-testid="message" data-error="">{message}</div>}
@@ -1146,7 +1178,8 @@ ${hasForm ? `      {form === null ? null : (
           <tr>
 ${hasBatch ? `            <th />` : ""}
             {CONFIG.columns.map((column) => <th key={column.field} data-column={column.field}>{column.label}</th>)}
-${hasEdit || hasDelete ? `            <th data-column="__actions" />` : ""}
+${hasEdit || hasDelete ? `            <th data-column="__actions" />` : ""}${detailLink ? `
+            <th data-column="__detail" />` : ""}
           </tr>
         </thead>
         <tbody>
@@ -1159,7 +1192,8 @@ ${hasBatch ? `              <td><input type="checkbox" data-testid="row-select" 
 ${hasEdit || hasDelete ? `              <td>
 ${hasEdit ? `                <button type="button" data-testid="edit" data-action="edit" onClick={() => void startEdit(row)}>修改</button>` : ""}
 ${hasDelete ? `                <button type="button" data-testid="delete" data-action="delete" onClick={() => void removeRow(row)}>删除</button>` : ""}
-              </td>` : ""}
+              </td>` : ""}${detailLink ? `
+              <td><a data-testid="detail-link" data-action="detail" href={\`\${CONFIG.detailLink.route}?\${CONFIG.detailLink.param}=\${encodeURIComponent(String(row[CONFIG.detailLink.field] ?? ""))}\`}>{CONFIG.detailLink.label}</a></td>` : ""}
             </tr>
           ))}
         </tbody>
@@ -1174,4 +1208,42 @@ ${paged ? `      <div data-testid="pager">
   );
 }
 `;
+}
+
+/**
+ * 主从关联检测（DERIVED，按取值相等）：另一个路径的分页列表（读另一张表）有一种请求形状只带一个等值查询参数 P，
+ * 而 P 观察到的取值出现在主列表响应样本某个字段 F 的行值里，且这样的 (路径, P, F) 恰好一组 → 认作“主行 F → 从表查询 P”的关联。
+ * 依据只来自本 Spec 包（api-operations 的参数取值、主列表的响应样本、数据库契约）；不是外键证明。没有或不唯一 → null。
+ */
+export function detectDetailLink({ apiOperations, databaseOperations, implementedOperationIds, mainOperationId, readSample }) {
+  const implemented = new Set(implementedOperationIds);
+  const db = new Map(databaseOperations.map((operation) => [operation.operation_id, operation]));
+  const apis = apiOperations.filter((operation) => implemented.has(operation.operation_id));
+  const main = apis.find((api) => api.operation_id === mainOperationId);
+  if (!main) return null;
+  const query = (api) => (api.request?.parameters ?? []).filter((parameter) => parameter.source === "query");
+  const paging = (parameter) => parameter.behavior === "pagination_page" || parameter.behavior === "pagination_size";
+  const isPagedList = (api) => api.method === "GET" && query(api).some((p) => p.behavior === "pagination_page") && query(api).some((p) => p.behavior === "pagination_size") && db.get(api.operation_id)?.response_envelope?.data_path === "data.list";
+  const mainTable = readTableOf(db.get(main.operation_id));
+  const mainRows = [];
+  for (const api of apis.filter((entry) => entry.method === main.method && entry.path_template === main.path_template)) {
+    const sample = api.response?.sample_ref ? readSample(api.response.sample_ref) : null;
+    for (const row of sample?.data?.list ?? []) if (row && typeof row === "object") mainRows.push(row);
+  }
+  if (mainRows.length === 0) return null;
+  const found = [];
+  for (const api of apis.filter((entry) => isPagedList(entry) && entry.path_template !== main.path_template)) {
+    const dbOperation = db.get(api.operation_id);
+    if (!dbOperation || readTableOf(dbOperation) === mainTable) continue;
+    const extra = query(api).filter((parameter) => !paging(parameter));
+    if (extra.length !== 1) continue;
+    const parameter = extra[0];
+    const binding = (dbOperation.parameter_bindings ?? []).find((entry) => entry.source === "query" && entry.source_path === parameter.name);
+    if (!binding || binding.transform) continue;
+    const examples = new Set((parameter.examples ?? [parameter.example]).filter((value) => value !== null && value !== undefined && String(value) !== "").map(String));
+    const fields = new Set();
+    for (const row of mainRows) for (const [field, value] of Object.entries(row)) if (value !== null && value !== undefined && examples.has(String(value))) fields.add(field);
+    for (const field of fields) if (!found.some((entry) => entry.pathTemplate === api.path_template && entry.linkParam === parameter.name && entry.field === field)) found.push({ pathTemplate: api.path_template, linkParam: parameter.name, field, operationId: api.operation_id });
+  }
+  return found.length === 1 ? found[0] : null;
 }

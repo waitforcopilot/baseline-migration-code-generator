@@ -11,7 +11,7 @@ import { SpecPackage } from "./input/spec-package.mjs";
 import { architectureForPackage } from "./architecture.mjs";
 import { DEFAULT_LIST_MAX_ELEMENTS, bodyFieldPlan, emitRouteFile, headerGuardRules, isNestedConstantPath, isReferenceExistenceRead, refusalReasons, statementAppliesPlan, withoutInternalReads } from "./adapters/nextjs-mysql/emit-route.mjs";
 import { PAGE_LAYOUT, emitPageFile, pageFilePath } from "./adapters/nextjs-mysql/emit-page.mjs";
-import { emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
+import { detectDetailLink, emitFunctionalPage } from "./adapters/nextjs-mysql/emit-functional-page.mjs";
 import {
   CLOCK_MODULE,
   ENV_EXAMPLE,
@@ -160,15 +160,43 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
   if (architecture.frontend) {
     if (architecture.frontend.mode === "functional") {
       // 功能性页面：由已生成的后端操作派生，不依赖视觉组件 Spec 的列绑定（components.json 只用于取列头文案，可缺）。
-      const page = emitFunctionalPage({
+      const pageInputs = {
         apiOperations: input.apiOperations,
         databaseOperations,
         implementedOperationIds: implemented.map((entry) => entry.operation_id),
         componentsSpec: input.has("spec/components.json") ? input.readJson("spec/components.json") : null,
-        routePath: architecture.frontend.route_path,
         requestHeaderOverrides: architecture.frontend.request_headers ?? {},
         sessionHeader: architecture.session?.user_id?.header ?? null,
-      });
+      };
+      let page = emitFunctionalPage({ ...pageInputs, routePath: architecture.frontend.route_path });
+      // 一页多张列表的主从关联（如字典类型 → 字典数据）：检测到唯一关联时，主页面每行带链接，从表生成为子页面。
+      let detail = null;
+      if (page.source) {
+        const link = detectDetailLink({
+          ...pageInputs,
+          mainOperationId: page.driving_operation,
+          readSample: (reference) => (input.has(reference) ? input.readJson(reference) : null),
+        });
+        if (link) {
+          const segments = link.pathTemplate.split("/").filter(Boolean);
+          const detailRoute = `${architecture.frontend.route_path.replace(/\/$/, "")}/${segments[segments.length - 2] ?? "detail"}`;
+          const detailPage = emitFunctionalPage({ ...pageInputs, routePath: detailRoute, scope: { pathTemplate: link.pathTemplate, linkParam: link.linkParam } });
+          if (detailPage.source) {
+            page = emitFunctionalPage({ ...pageInputs, routePath: architecture.frontend.route_path, detailLink: { route: detailRoute, field: link.field, param: link.linkParam, label: `查看 ${segments[segments.length - 2] ?? "从表"}` } });
+            const detailRelative = `project/${pageFilePath(detailRoute)}`;
+            writer.writeFile(detailRelative, detailPage.source, `功能性页面（从表）：${detailRoute}`);
+            detail = { route_path: detailRoute, file: detailRelative, driving_operation: detailPage.driving_operation, link, controls: detailPage.controls, deviations: detailPage.deviations };
+            writer.addGap({
+              id: "G3-functional-detail-page",
+              what: `主从页面：主列表每行“${link.field}”的值作为从表 ${link.pathTemplate} 的查询参数 ${link.linkParam}，从表生成为子页面 ${detailRoute}（主页面行链接打开）。`,
+              why: "关联依据是取值相等（DERIVED）：从表只带一个等值查询参数的请求形状里，该参数观察到的值出现在主列表响应样本的该字段里，且这样的组合唯一；不是外键证明。原页面是同一屏左右两表、点行联动，生成页改为跳转子页面（样式不求还原）。",
+              impact: "从表页面只在地址带有关联参数时发请求；没有采集到的从表形状（例如不带关联参数的全量列表）不提供。",
+              owner_stage: "code-generator（页面形态）/ spec-analyzer（补证关联）",
+              blocking: false,
+            });
+          }
+        }
+      }
       if (page.source) {
         const relative = `project/${pageFilePath(architecture.frontend.route_path)}`;
         writer.writeFile(relative, page.source, `功能性页面：${architecture.frontend.route_path}`);
@@ -185,6 +213,7 @@ export function generate({ specRoot, architecture, outDir, now = new Date() }) {
           controls: page.controls,
           reason: null,
           deviations: page.deviations,
+          ...(detail ? { detail_pages: [detail] } : {}),
         };
       } else {
         frontend = {
