@@ -128,3 +128,4 @@ npm test                                          # node --test tests/*.test.mjs
 本轮的迁移范围、逐项任务状态、实际测试原始输出与未完成项见 [docs/migration-progress.md](docs/migration-progress.md)。
 每批迁移在本项目 `docs/migration-progress.md` 记录来源提交、迁移/拆分文件、保留语义、实际测试命令与原始结果、完成任务编号和未完成项。该文件是实施交接，不是新的治理平台。
 用户自行提交Gitee：不自动commit、push、建远程或部署。README/AGENTS的修改不代表功能迁移完成。
+> 维护备注：GitHub 贡献归属以提交作者身份为准。
